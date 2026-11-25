@@ -174,6 +174,14 @@ export function resolveDbMethodArgs(method: string, args: unknown[], actingUserI
             const payload = payloadObject(args[0]);
             return [String(payload['from'] ?? ''), String(payload['to'] ?? '')];
         }
+        case 'getFollowUps': {
+            const payload = payloadObject(args[0]);
+            const through = payload['through'] ?? args[0];
+            return [typeof through === 'string' ? through : undefined];
+        }
+        case 'closeFollowUp': {
+            return [payloadObject(args[0]), actingUserId];
+        }
         case 'getDailyClose': {
             const payload = payloadObject(args[0]);
             return [String(payload['date'] ?? args[0] ?? '')];
