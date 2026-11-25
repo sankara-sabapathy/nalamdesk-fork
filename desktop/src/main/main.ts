@@ -912,6 +912,14 @@ handleGuardedDb('db:getPracticeReport', (_, input) => {
     if (user.role !== 'admin') throw new Error('Forbidden');
     return invokeDbMethod(databaseService, 'getPracticeReport', [input], user.id);
 });
+// Investigations: Cedar decides (v60 grants reads to the desk, results to clinical roles).
+for (const method of ['getLabOrders', 'saveLabResults', 'cancelLabOrder'] as const) {
+    handleGuardedDb(`db:${method}`, (_, input) => {
+        const user = sessionService.getUser();
+        if (!user) throw new Error('Unauthorized');
+        return invokeDbMethod(databaseService, method, [input], user.id);
+    });
+}
 // Follow-ups: Cedar decides (granted to desk and clinical roles in v59).
 handleGuardedDb('db:getFollowUps', (_, input) => {
     const user = sessionService.getUser();
