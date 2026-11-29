@@ -295,7 +295,7 @@ async function newSlotProvider(args: ParsedArgs, io: CliIO): Promise<KeyProvider
     }
 }
 
-async function unlock(config: ServerConfig, io: CliIO, deps: CliDeps): Promise<{ vault: CliVault; database: CliDatabase; store: DeviceKeyStore }> {
+export async function unlock(config: ServerConfig, io: CliIO, deps: CliDeps): Promise<{ vault: CliVault; database: CliDatabase; store: DeviceKeyStore }> {
     const store = await openKeyStore(config, io, { exec: deps.keyExec });
     const vault = deps.createVault(store);
     vault.reconcileProvisioning(config.dbPath, config.dataDir);
