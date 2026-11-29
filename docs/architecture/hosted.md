@@ -34,7 +34,7 @@ vault key lives in Parameter Store (SecureString) and never in the bucket.
 | --- | --- |
 | Sign-in page opens | The UI comes from the front door. The app's first hello carries `x-nalamdesk-wake: 1`, so a sleeping clinic starts booting while the person types. |
 | Boot | The front door claims the directory row (conditional write), runs a MicroVM with the clinic's role, and holds requests up to 30 s. The VM restores from S3 (about a second for a small clinic) and opens the vault. |
-| 30 minutes without a user request | The agent stops the server, ships the last save and answers `CLINIC_ASLEEP`. The front door marks the row asleep and terminates the VM. Live streams, hello checks and token refreshes from an open tab don't count as activity and never wake a clinic. |
+| 5 minutes without a user request (`-c idleMinutes=N` changes it) | The agent stops the server, ships the last save and answers `CLINIC_ASLEEP`. The front door marks the row asleep and terminates the VM. Live streams, hello checks and token refreshes from an open tab don't count as activity and never wake a clinic. |
 | 5 hours of uptime | The front door warms a standby VM (restored, not open). When a request arrives after a quiet gap (no request for 5 s, or at 6 hours regardless), it holds that request and any others, drains the old VM to its final position, promotes the standby to exactly that position, switches the row and stops the old VM. If the standby fails, the old VM resumes and the handover is retried 10 minutes later. MicroVMs' 8-hour limit stays as a backstop. |
 | A VM crashes or disappears | The next request finds it gone and boots a fresh one from S3. Every confirmed save is there. |
 
@@ -52,7 +52,7 @@ process, so no two VMs share random-number state.
 cd cloud/hosted && npm ci
 (cd ../../desktop && npm ci && npm run build:web)
 npx cdk deploy -c stage=sandbox            # add -c hostedLogs=on for CloudWatch logs
-# -c handoverMinutes=4 shortens the 5-hour handover, for testing it
+# -c idleMinutes=1 and -c handoverMinutes=4 shorten the sleep and the 5-hour handover, for testing
 npm run build-image -- --stage sandbox     # builds and publishes the MicroVM image
 npm run create-clinic -- --stage sandbox --clinic sunrise --name "Sunrise Clinic"
 npm run delete-clinic -- --stage sandbox --clinic sunrise --yes

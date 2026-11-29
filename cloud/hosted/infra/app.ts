@@ -12,6 +12,7 @@ new HostedStack(app, `NalamDeskHosted-${stage}`, {
     frontDoorDir: app.node.tryGetContext('frontDoorDir') ?? bundleFrontDoor(),
     logs: flag('hostedLogs'),
     ephemeral: flag('ephemeral'),
+    ...(app.node.tryGetContext('idleMinutes') ? { idleMinutes: Number(app.node.tryGetContext('idleMinutes')) } : {}),
     ...(app.node.tryGetContext('handoverMinutes') ? { handoverAfterMinutes: Number(app.node.tryGetContext('handoverMinutes')) } : {}),
     ...(app.node.tryGetContext('domain') ? { domain: app.node.tryGetContext('domain') } : {}),
     tags: { project: 'nalamdesk', component: 'hosted', stage }

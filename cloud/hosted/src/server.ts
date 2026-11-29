@@ -33,7 +33,7 @@ const frontDoor = new FrontDoor({
     vms: new MicrovmControl({
         region,
         imageArn: currentImage,
-        idleSeconds: Number(env['HOSTED_VM_IDLE_SECONDS'] ?? 1800),
+        idleMinutes: Number(env['HOSTED_IDLE_MINUTES'] ?? 5),
         suspendedSeconds: Number(env['HOSTED_VM_SUSPENDED_SECONDS'] ?? 60),
         maxDurationSeconds: 8 * 60 * 60,
         logs: env['HOSTED_LOGS'] === 'on'

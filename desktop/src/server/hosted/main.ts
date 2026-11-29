@@ -163,7 +163,8 @@ function runAgent(env: NodeJS.ProcessEnv): void {
     const ingressPort = Number(env['HOSTED_INGRESS_PORT'] || 8080);
     const hookPort = Number(env['HOSTED_HOOK_PORT'] || 9001);
     const innerPort = Number(env['HOSTED_INNER_PORT'] || 3000);
-    const idleMinutes = Number(env['HOSTED_IDLE_MINUTES'] || 30);
+    // The run payload's idleMinutes wins; this is the fallback for local runs.
+    const idleMinutes = Number(env['HOSTED_IDLE_MINUTES'] || 5);
     const agent = new HostedAgent({
         innerPort,
         idleMs: idleMinutes * 60_000,

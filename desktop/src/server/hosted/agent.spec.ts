@@ -142,6 +142,17 @@ describe('HostedAgent', () => {
         expect(await res.json()).toEqual({ error: 'CLINIC_ASLEEP' });
     });
 
+    it('takes the idle limit from the run payload', async () => {
+        await ready({ ...PAYLOAD, idleMinutes: 1 });
+        await fetch(`${base}/api/ipc/getPatients`, { method: 'POST', body: '[]' });
+        clock += 50_000;
+        await agent.checkIdle();
+        expect(agent.state).toBe('serving');
+        clock += 11_000;
+        await agent.checkIdle();
+        expect(agent.state).toBe('asleep');
+    });
+
     it('stays awake while someone keeps working', async () => {
         await ready();
         clock += 29 * 60_000;
@@ -166,5 +177,7 @@ describe('HostedAgent', () => {
         expect(() => parseRunPayload({ ...PAYLOAD, bucket: 'Bad_Bucket' })).toThrow(/bucket/);
         expect(() => parseRunPayload({ ...PAYLOAD, controlSecret: 'short' })).toThrow(/controlSecret/);
         expect(parseRunPayload({ ...PAYLOAD, role: 'anything' }).role).toBe('serve');
+        expect(() => parseRunPayload({ ...PAYLOAD, idleMinutes: 0 })).toThrow(/idleMinutes/);
+        expect(parseRunPayload({ ...PAYLOAD, idleMinutes: 5 }).idleMinutes).toBe(5);
     });
 });

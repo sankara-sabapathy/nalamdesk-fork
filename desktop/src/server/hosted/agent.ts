@@ -28,6 +28,8 @@ export interface RunPayload {
     controlSecret: string;
     /** standby restores but does not open the vault until promoted (a handover). */
     role: 'serve' | 'standby';
+    /** Minutes without a user request before the clinic sleeps; the front door sets it. */
+    idleMinutes?: number;
 }
 
 /** What the agent drives; main.ts builds it over the real vault and server. */
@@ -70,7 +72,7 @@ export class HostedAgent {
     private inFlight = 0;
     private readonly idleWaiters: Array<() => void> = [];
     private readonly streams = new Set<http.ServerResponse>();
-    private readonly idleMs: number;
+    private idleMs: number;
     private readonly drainTimeoutMs: number;
     private readonly now: () => number;
     private readonly log: (line: string) => void;
@@ -78,7 +80,7 @@ export class HostedAgent {
     private transition: Promise<unknown> = Promise.resolve();
 
     constructor(private readonly options: AgentOptions) {
-        this.idleMs = options.idleMs ?? 30 * 60_000;
+        this.idleMs = options.idleMs ?? 5 * 60_000;
         this.drainTimeoutMs = options.drainTimeoutMs ?? 15_000;
         this.now = options.now ?? Date.now;
         this.log = options.log ?? ((line) => console.log(`[HostedAgent] ${line}`));
@@ -121,6 +123,7 @@ export class HostedAgent {
     boot(payload: RunPayload, microvmId: string): void {
         if (this.state !== 'waiting') return;
         this.payload = payload;
+        if (payload.idleMinutes) this.idleMs = payload.idleMinutes * 60_000;
         this.runtime = this.options.createRuntime(payload, microvmId);
         this.state = 'booting';
         this.startedAt = this.now();
@@ -302,7 +305,7 @@ export class HostedAgent {
 
     private startIdleTimer(): void {
         this.stopIdleTimer();
-        this.idleTimer = setInterval(() => void this.checkIdle(), Math.min(60_000, this.idleMs));
+        this.idleTimer = setInterval(() => void this.checkIdle(), Math.min(60_000, Math.max(5_000, this.idleMs / 6)));
         this.idleTimer.unref?.();
     }
 
@@ -353,8 +356,14 @@ export function parseRunPayload(value: any): RunPayload {
         prefix,
         keyParameter: text('keyParameter', /^\/[A-Za-z0-9/_.-]{1,500}$/),
         controlSecret: text('controlSecret', /^[A-Za-z0-9_-]{32,128}$/),
-        role
+        role,
+        ...(value?.idleMinutes === undefined ? {} : { idleMinutes: idleMinutes(value.idleMinutes) })
     };
+}
+
+function idleMinutes(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 240) throw new Error('idleMinutes is invalid.');
+    return value;
 }
 
 function parsePosition(value: any): StreamPosition {

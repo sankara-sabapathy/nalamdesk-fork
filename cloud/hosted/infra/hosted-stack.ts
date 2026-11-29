@@ -28,6 +28,8 @@ export interface HostedStackProps extends cdk.StackProps {
     ephemeral: boolean;
     /** Minutes of uptime before a VM is handed over (default 300). Tests shorten it. */
     handoverAfterMinutes?: number;
+    /** Minutes without a user request before a clinic sleeps (default 5). */
+    idleMinutes?: number;
 }
 
 export const HOSTED_LIMITS = {
@@ -143,6 +145,7 @@ export class HostedStack extends cdk.Stack {
                     HOSTED_DIRECTORY_TABLE: directory.tableName,
                     HOSTED_IMAGE_PARAM: imageParameter(stage),
                     HOSTED_LOGS: props.logs ? 'on' : 'off',
+                    HOSTED_IDLE_MINUTES: String(props.idleMinutes ?? 5),
                     ...(props.domain ? { HOSTED_DOMAIN: props.domain } : {}),
                     ...(props.handoverAfterMinutes ? {
                         HOSTED_HANDOVER_AFTER_MINUTES: String(props.handoverAfterMinutes),

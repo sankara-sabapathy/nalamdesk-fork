@@ -46,8 +46,9 @@ export interface VmControl {
 export interface MicrovmSettings {
     region: string;
     imageArn: () => Promise<{ arn: string; version: string }>;
-    /** Minutes without traffic before the service suspends it, and how long a suspended VM is kept. */
-    idleSeconds: number;
+    /** Minutes without a user request before the agent puts the clinic to sleep. */
+    idleMinutes: number;
+    /** How long a suspended VM is kept before the service ends it. */
     suspendedSeconds: number;
     maxDurationSeconds: number;
     logs: boolean;
@@ -68,7 +69,7 @@ export class MicrovmControl implements VmControl {
         const secret = randomBytes(32).toString('base64url');
         const payload = {
             clinicId: record.clinicId, region: this.settings.region, bucket: record.bucket, prefix: record.prefix,
-            keyParameter: record.keyParameter, controlSecret: secret, role,
+            keyParameter: record.keyParameter, controlSecret: secret, role, idleMinutes: this.settings.idleMinutes,
             // Every VM resumes the same memory snapshot; this seeds its random numbers apart.
             entropy: randomBytes(32).toString('base64')
         };
@@ -79,7 +80,9 @@ export class MicrovmControl implements VmControl {
             ingressNetworkConnectors: [INGRESS(this.settings.region)],
             egressNetworkConnectors: [EGRESS(this.settings.region)],
             idlePolicy: {
-                maxIdleDurationSeconds: this.settings.idleSeconds,
+                // A backstop for a tab left open after the agent slept: the agent ships its
+                // last save first, so the service only suspends a VM with nothing left to do.
+                maxIdleDurationSeconds: this.settings.idleMinutes * 60 + 120,
                 suspendedDurationSeconds: this.settings.suspendedSeconds,
                 autoResumeEnabled: true
             },
