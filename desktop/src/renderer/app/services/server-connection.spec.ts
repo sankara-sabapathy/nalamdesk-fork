@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createBridgeTransport, createFetchTransport, readBrowserDevice, BROWSER_DEVICE_KEY, type NalamdeskClientBridge } from './server-transport';
+import { browserDeviceKey, createBridgeTransport, createFetchTransport, hostedClinic, readBrowserDevice, BROWSER_DEVICE_KEY, type NalamdeskClientBridge } from './server-transport';
 import { ServerConnectionService, sessionTokenStore } from './server-connection.service';
 import { bannerFor } from '../shared/components/connection-banner/connection-banner.component';
 import { joinErrorMessage } from '../login/login.component';
@@ -117,6 +117,30 @@ describe('ServerConnectionService', () => {
         expect(service.browserDevice()?.deviceId).toBe('d1');
         service.forgetBrowserDevice();
         expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
+    });
+
+    it('keeps a hosted clinic\'s join apart from other clinics on the same address', async () => {
+        const tag = document.createElement('meta');
+        tag.name = 'nalamdesk-clinic';
+        tag.content = 'demo-clinic';
+        tag.dataset['name'] = 'Demo Clinic';
+        document.head.appendChild(tag);
+        try {
+            expect(hostedClinic()).toEqual({ id: 'demo-clinic', name: 'Demo Clinic' });
+            expect(browserDeviceKey()).toBe('nalamdesk_device:demo-clinic');
+            vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ deviceId: 'd2', deviceName: 'Front desk', deviceToken: 'tok2' }), { status: 200 }));
+            const service = new ServerConnectionService(zone);
+            expect(service.hostedClinic).toEqual({ id: 'demo-clinic', name: 'Demo Clinic' });
+            await service.joinBrowser('AAAAA-AAAAA-AAAAA-AAAAA', 'Front desk');
+            expect(localStorage.getItem('nalamdesk_device:demo-clinic')).toContain('tok2');
+            expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
+            service.forgetBrowserDevice();
+            expect(localStorage.getItem('nalamdesk_device:demo-clinic')).toBeNull();
+        } finally {
+            tag.remove();
+        }
+        expect(hostedClinic()).toBeNull();
+        expect(browserDeviceKey()).toBe(BROWSER_DEVICE_KEY);
     });
 
     it('reports join failures', async () => {

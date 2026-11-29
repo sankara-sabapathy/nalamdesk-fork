@@ -18,6 +18,8 @@ export interface VmRef {
 export interface ClinicRecord {
     clinicId: string;
     version: number;
+    /** Display name, set when the clinic is added; never changed by the front door. */
+    name?: string;
     /** Set by the stack; a disabled clinic never boots. */
     status: 'active' | 'disabled';
     bucket: string;
@@ -100,6 +102,7 @@ export function decode(item: Record<string, AttributeValue>): ClinicRecord {
     return {
         clinicId: s('clinicId'),
         version: n('version'),
+        ...(item['name']?.S ? { name: item['name'].S } : {}),
         status: s('status', 'active') === 'disabled' ? 'disabled' : 'active',
         bucket: s('bucket'),
         prefix: s('prefix'),

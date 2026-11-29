@@ -92,6 +92,41 @@ Logs are off by default everywhere: the front door's role has no
 CloudWatch permissions and MicroVMs run with logging disabled. Deploy with
 `-c hostedLogs=on` to turn them on.
 
+## Signing in and asking for a clinic
+
+The front door's root page asks which clinic: the last part of the clinic's
+link, `<front door>/c/<clinic>`. A known clinic is remembered in an
+HttpOnly cookie and the app opens; an unknown one gets a "couldn't find"
+note and the cookie is cleared. `/switch` forgets the clinic. These pages
+are plain HTML forms with no scripts, under a strict Content-Security-Policy.
+
+When the front door serves the app it adds
+`<meta name="nalamdesk-clinic" content="<id>" data-name="<name>">`. The
+app's sign-in page shows the clinic's name and a "Switch clinic" link, and
+keeps each clinic's browser join under its own key
+(`nalamdesk_device:<id>`), because every clinic shares one web address. A
+self-hosted server has no tag and keeps the plain `nalamdesk_device` key,
+so nothing changes there.
+
+`/signup` asks for a clinic: clinic name, link name (suggested from the
+name), contact name, email, phone, city and notes. A request is checked
+(lengths, a link name that is free and not reserved, a hidden field that
+bots fill in), limited to 5 an hour per address and 60 an hour in all, and
+stored as `pending` in the `nalamdesk-hosted-<stage>-signups` table. The
+front door can only add rows; it never creates AWS resources.
+
+An operator reviews requests:
+
+```
+cd cloud/hosted
+npm run signups -- list --stage sandbox
+npm run signups -- approve --stage sandbox --request <requestId> [--clinic <id>]
+npm run signups -- reject --stage sandbox --request <requestId>
+```
+
+Approving adds the clinic to `clinics.json`. Commit and deploy, read the
+handoff parameter, and send the details to the contact.
+
 ## Cost shape
 
 Nothing runs while every clinic is asleep except S3 storage. A running

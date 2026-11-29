@@ -64,6 +64,12 @@ describe('LoginComponent', () => {
         expect(component.vaultNotice).not.toContain('protected vault key');
     });
 
+    it('names the hosted clinic it was opened for', () => {
+        expect(component.clinic).toBeNull();
+        const hosted = new LoginComponent(mockRouter, mockNgZone, mockAuthService, mockRuntimeService, { hostedClinic: { id: 'demo-clinic', name: 'Demo Clinic' } } as any, {} as any, {} as any);
+        expect(hosted.clinic).toEqual({ id: 'demo-clinic', name: 'Demo Clinic' });
+    });
+
     it('should initialize with default values', () => {
         expect(component.username).toBe('');
         expect(component.password).toBe('');

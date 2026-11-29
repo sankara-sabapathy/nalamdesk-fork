@@ -12,7 +12,8 @@
     "test": "vitest run",
     "bundle": "tsx -e \"import('./infra/bundle.ts').then((m) => m.bundleFrontDoor())\"",
     "synth": "cdk synth --quiet",
-    "deploy": "cdk deploy"
+    "deploy": "cdk deploy",
+    "signups": "tsx scripts/signups.ts"
   },
   "license": "UNLICENSED",
   "dependencies": {

@@ -62,6 +62,12 @@ export class FrontDoor {
     }
 
     private get directory() { return this.options.directory; }
+
+    /** The clinic's id and name for the sign-in pages, or null if it is unknown or disabled. Never wakes it. */
+    async clinicInfo(clinicId: string): Promise<{ id: string; name: string } | null> {
+        const row = await this.directory.get(clinicId);
+        return row && row.status === 'active' ? { id: row.clinicId, name: row.name ?? row.clinicId } : null;
+    }
     private get vms() { return this.options.vms; }
 
     /**

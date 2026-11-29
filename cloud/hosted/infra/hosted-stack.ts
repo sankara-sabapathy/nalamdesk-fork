@@ -84,6 +84,14 @@ export class HostedStack extends cdk.Stack {
             removalPolicy
         });
 
+        // Requests from the public sign-up form; an operator approves them (scripts/signups.ts).
+        const signups = new dynamodb.Table(this, 'Signups', {
+            tableName: `nalamdesk-hosted-${stage}-signups`,
+            partitionKey: { name: 'requestId', type: dynamodb.AttributeType.STRING },
+            billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+            removalPolicy
+        });
+
         // The clinic MicroVM image, built by the service on arm64 from images/<hash>.zip.
         const buildRole = new iam.Role(this, 'ImageBuildRole', {
             assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
@@ -126,6 +134,8 @@ export class HostedStack extends cdk.Stack {
             description: 'Hosted NalamDesk front door'
         });
         directory.grant(role, 'dynamodb:GetItem', 'dynamodb:UpdateItem');
+        // Only adds requests: it can't read, change or approve them.
+        signups.grant(role, 'dynamodb:PutItem');
         role.addToPolicy(new iam.PolicyStatement({
             actions: ['lambda:RunMicrovm', 'lambda:GetMicrovm', 'lambda:TerminateMicrovm', 'lambda:CreateMicrovmAuthToken'],
             resources: ['*']
@@ -181,6 +191,7 @@ export class HostedStack extends cdk.Stack {
                 environmentVariables: {
                     NODE_ENV: 'production',
                     HOSTED_DIRECTORY_TABLE: directory.tableName,
+                    HOSTED_SIGNUP_TABLE: signups.tableName,
                     HOSTED_IMAGE_ARN: image.attrImageArn,
                     HOSTED_IMAGE_VERSION: image.attrLatestActiveImageVersion,
                     HOSTED_LOGS: props.logs ? 'on' : 'off',
@@ -211,6 +222,7 @@ export class HostedStack extends cdk.Stack {
         new cdk.CfnOutput(this, 'FrontDoorUrl', { value: cdk.Fn.join('', ['https://', endpoint.attrDomainName]) });
         new cdk.CfnOutput(this, 'CodeBucketName', { value: codeBucket.bucketName });
         new cdk.CfnOutput(this, 'DirectoryTableName', { value: directory.tableName });
+        new cdk.CfnOutput(this, 'SignupTableName', { value: signups.tableName });
         new cdk.CfnOutput(this, 'ImageArn', { value: image.attrImageArn });
         new cdk.CfnOutput(this, 'ImageVersion', { value: image.attrLatestActiveImageVersion });
 

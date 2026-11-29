@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { DynamoDirectory } from './directory.js';
 import { FrontDoor } from './frontdoor.js';
 import { createHandler } from './http.js';
+import { DynamoSignupStore } from './signups.js';
 import { MicrovmControl } from './vms.js';
 
 /** Front door entry: a Lambda Web Function listening on AWS_LAMBDA_HTTP_ENDPOINT. */
@@ -37,6 +38,7 @@ const frontDoor = new FrontDoor({
 const handler = createHandler({
     frontDoor,
     webDir: env['HOSTED_WEB_DIR'] ?? path.join(__dirname, 'web'),
+    ...(env['HOSTED_SIGNUP_TABLE'] ? { signups: new DynamoSignupStore(env['HOSTED_SIGNUP_TABLE']) } : {}),
     ...(env['HOSTED_DOMAIN'] ? { domain: env['HOSTED_DOMAIN'] } : {})
 });
 

@@ -20,6 +20,27 @@ export interface NalamdeskClientBridge {
 
 export const BROWSER_DEVICE_KEY = 'nalamdesk_device';
 
+/** The hosted clinic this page was opened for, from the tag hosted NalamDesk's front door adds. */
+export interface HostedClinic {
+    id: string;
+    name: string;
+}
+
+export function hostedClinic(doc: Pick<Document, 'querySelector'> | undefined = globalThis.document): HostedClinic | null {
+    const tag = doc?.querySelector?.('meta[name="nalamdesk-clinic"]');
+    const id = tag?.getAttribute('content') ?? '';
+    if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(id)) return null;
+    return { id, name: tag?.getAttribute('data-name') || id };
+}
+
+/**
+ * Where this browser's join is kept. Hosted clinics share one web address,
+ * so each clinic gets its own key; a self-hosted server keeps the plain key.
+ */
+export function browserDeviceKey(clinic: HostedClinic | null = hostedClinic()): string {
+    return clinic ? `${BROWSER_DEVICE_KEY}:${clinic.id}` : BROWSER_DEVICE_KEY;
+}
+
 /** The app's client-mode bridge, when this page runs inside it. */
 export function clientBridge(): NalamdeskClientBridge | null {
     return (globalThis as { nalamdeskClient?: NalamdeskClientBridge }).nalamdeskClient ?? null;
@@ -31,9 +52,9 @@ export interface BrowserDevice {
     deviceToken: string;
 }
 
-export function readBrowserDevice(storage: Pick<Storage, 'getItem'> = localStorage): BrowserDevice | null {
+export function readBrowserDevice(storage: Pick<Storage, 'getItem'> = localStorage, key: string = browserDeviceKey()): BrowserDevice | null {
     try {
-        const parsed = JSON.parse(storage.getItem(BROWSER_DEVICE_KEY) ?? 'null');
+        const parsed = JSON.parse(storage.getItem(key) ?? 'null');
         return parsed && typeof parsed.deviceToken === 'string' ? parsed : null;
     } catch {
         return null;
