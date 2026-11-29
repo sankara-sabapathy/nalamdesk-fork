@@ -97,3 +97,9 @@ CloudWatch permissions and MicroVMs run with logging disabled. Deploy with
 Nothing runs while every clinic is asleep except S3 storage. A running
 clinic is one MicroVM (billed while running) plus its share of the front
 door's environments; saves cost one small S3 PUT each.
+
+Every MicroVM runs with 4 GB and 2 vCPUs: the image's only size setting
+is a minimum (`minimumMemoryInMiB: 1024`), and the service gives more.
+Paid VM time is the minutes a clinic is used plus one idle wait after
+each visit, so the 5-minute sleep matters more than the VM size. During
+a handover two VMs run for the minutes the standby waits for a quiet gap.
