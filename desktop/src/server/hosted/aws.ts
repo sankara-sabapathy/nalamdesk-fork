@@ -128,3 +128,22 @@ export async function getParameter(name: string, region: string, credentials: Cr
     if (typeof value !== 'string') throw new Error(`Parameter ${name} has no value.`);
     return value;
 }
+
+/**
+ * Creates a SecureString under the account's default SSM key. Returns false,
+ * changing nothing, when the parameter already exists and `overwrite` is off.
+ */
+export async function putSecureParameter(name: string, value: string, region: string, credentials: CredentialSource,
+    options: { overwrite?: boolean; description?: string } = {}, fetchImpl?: FetchLike): Promise<boolean> {
+    const res = await awsRequest({
+        method: 'POST', service: 'ssm', region, host: `ssm.${region}.amazonaws.com`, path: '/',
+        headers: { 'content-type': 'application/x-amz-json-1.1', 'x-amz-target': 'AmazonSSM.PutParameter' },
+        body: Buffer.from(JSON.stringify({
+            Name: name, Value: value, Type: 'SecureString', Tier: 'Standard', Overwrite: !!options.overwrite,
+            ...(options.description ? { Description: options.description } : {})
+        }))
+    }, credentials, fetchImpl);
+    if (res.status === 200) return true;
+    if (res.status === 400 && /ParameterAlreadyExists/.test(res.body.toString('utf8'))) return false;
+    throw new Error(`Parameter Store refused to write ${name} (HTTP ${res.status}).`);
+}

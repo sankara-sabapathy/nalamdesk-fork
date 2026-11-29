@@ -12,10 +12,7 @@
     "test": "vitest run",
     "bundle": "tsx -e \"import('./infra/bundle.ts').then((m) => m.bundleFrontDoor())\"",
     "synth": "cdk synth --quiet",
-    "deploy": "cdk deploy",
-    "build-image": "tsx scripts/build-image.ts",
-    "create-clinic": "tsx scripts/create-clinic.ts",
-    "delete-clinic": "tsx scripts/delete-clinic.ts"
+    "deploy": "cdk deploy"
   },
   "license": "UNLICENSED",
   "dependencies": {

@@ -6,11 +6,16 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { HostedStack } from '../infra/hosted-stack.js';
 
-function synth(logs: boolean) {
+function synth(logs: boolean, options: { ephemeral?: boolean; clinics?: Array<{ id: string; name: string }> } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'frontdoor-'));
     writeFileSync(join(dir, 'index.js'), '');
+    const imageDir = mkdtempSync(join(tmpdir(), 'image-'));
+    writeFileSync(join(imageDir, 'Dockerfile'), 'FROM scratch\n');
     const app = new cdk.App();
-    const stack = new HostedStack(app, 'Test', { env: { account: '111111111111', region: 'ap-south-1' }, stage: 'test', frontDoorDir: dir, logs, ephemeral: true });
+    const stack = new HostedStack(app, 'Test', {
+        env: { account: '111111111111', region: 'ap-south-1' }, stage: 'test', frontDoorDir: dir, imageDir, logs,
+        ephemeral: options.ephemeral ?? true, clinics: options.clinics ?? []
+    });
     return Template.fromStack(stack);
 }
 
@@ -33,5 +38,21 @@ describe('HostedStack', () => {
     it('lets the front door pass only clinic roles', () => {
         const json = JSON.stringify(synth(false).toJSON());
         expect(json).toContain('role/nd-hosted-test-clinic-*');
+    });
+
+    it('gives each clinic its own kept bucket, a role named for the front door, and a row added once', () => {
+        const t = synth(false, { ephemeral: false, clinics: [{ id: 'demo-clinic', name: 'Demo Clinic' }] });
+        const buckets = t.findResources('AWS::S3::Bucket');
+        const vault = Object.entries(buckets).find(([id]) => id.includes('Vault'))!;
+        expect(vault[1].DeletionPolicy).toBe('Retain');
+        t.hasResourceProperties('AWS::IAM::Role', { RoleName: 'nd-hosted-test-clinic-demo-clinic' });
+        const json = JSON.stringify(t.toJSON());
+        expect(json).toContain('attribute_not_exists(clinicId)');
+        expect(json).toContain('/nalamdesk/hosted/test/clinics/demo-clinic/handoff');
+        t.resourceCountIs('AWS::Lambda::MicrovmImage', 1);
+    });
+
+    it('refuses a bad clinic id', () => {
+        expect(() => synth(false, { clinics: [{ id: 'Bad_Id', name: 'x' }] })).toThrow(/invalid/);
     });
 });

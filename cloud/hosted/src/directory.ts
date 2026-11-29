@@ -18,7 +18,7 @@ export interface VmRef {
 export interface ClinicRecord {
     clinicId: string;
     version: number;
-    /** Set by create-clinic; a disabled clinic never boots. */
+    /** Set by the stack; a disabled clinic never boots. */
     status: 'active' | 'disabled';
     bucket: string;
     prefix: string;
@@ -31,6 +31,17 @@ export interface ClinicRecord {
     standby: VmRef | null;
     /** No handover is tried before this time (after a failed one). */
     handoverNotBefore: number;
+    /**
+     * Set when the stack adds a clinic: its first VM makes the vault, and the
+     * front door clears this once that VM serves.
+     */
+    provision: ProvisionRequest | null;
+}
+
+export interface ProvisionRequest {
+    clinicName: string;
+    /** SecureString the first VM writes the one-time sign-in details to. */
+    handoffParameter: string;
 }
 
 export interface Directory {
@@ -39,7 +50,7 @@ export interface Directory {
     replace(record: ClinicRecord, next: Omit<ClinicRecord, 'version' | 'clinicId'>): Promise<ClinicRecord | null>;
 }
 
-const MUTABLE: Array<keyof ClinicRecord> = ['status', 'bucket', 'prefix', 'keyParameter', 'roleArn', 'state', 'stateSince', 'vm', 'standby', 'handoverNotBefore'];
+const MUTABLE: Array<keyof ClinicRecord> = ['status', 'bucket', 'prefix', 'keyParameter', 'roleArn', 'state', 'stateSince', 'vm', 'standby', 'handoverNotBefore', 'provision'];
 
 export class DynamoDirectory implements Directory {
     constructor(private readonly table: string, private readonly client = new DynamoDBClient({})) {}
@@ -98,7 +109,8 @@ export function decode(item: Record<string, AttributeValue>): ClinicRecord {
         stateSince: n('stateSince'),
         vm: vm('vm'),
         standby: vm('standby'),
-        handoverNotBefore: n('handoverNotBefore')
+        handoverNotBefore: n('handoverNotBefore'),
+        provision: item['provision']?.S ? JSON.parse(item['provision']!.S!) as ProvisionRequest : null
     };
 }
 

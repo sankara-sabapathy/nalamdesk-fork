@@ -1,8 +1,10 @@
+import { randomBytes } from 'crypto';
+import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import { HostedAgent, type HostedRuntime, type RunPayload } from './agent';
-import { defaultCredentials, getParameter, type CredentialSource } from './aws';
+import { defaultCredentials, getParameter, putSecureParameter, type CredentialSource } from './aws';
 import { FolderObjectStore, S3ObjectStore, type ObjectStore } from './object-store';
 import { MANIFEST_KEY, VaultStreamer, restoreVault, type StreamPosition } from './vault-stream';
 import { unlock, type CliIO, type RunningServer } from '../headless/cli';
@@ -54,7 +56,21 @@ export interface RuntimeDeps {
     /** Tests use a folder; the VM uses the clinic's bucket. */
     createStore?: (payload: RunPayload, credentials: CredentialSource) => ObjectStore;
     fetchKey?: (payload: RunPayload, credentials: CredentialSource) => Promise<Buffer>;
+    /** Writes a new SecureString; false when it already exists. Tests replace it. */
+    putSecret?: (name: string, value: string, overwrite: boolean) => Promise<boolean>;
+    /** Runs `nalamdesk-server init` for a new clinic and returns its output. */
+    initVault?: (env: NodeJS.ProcessEnv, clinicName: string) => Promise<string>;
     syncIntervalMs?: number;
+}
+
+function runInit(env: NodeJS.ProcessEnv, clinicName: string): Promise<string> {
+    const cli = path.join(__dirname, '..', 'headless', 'main.js');
+    return new Promise((resolve, reject) => {
+        execFile(process.execPath, [cli, 'init', '--clinic-name', clinicName], { env, encoding: 'utf8', timeout: 120_000 }, (error, stdout, stderr) => {
+            if (error) reject(new Error(`init failed: ${String(stderr || error.message).trim().split('\n').pop()}`));
+            else resolve(stdout);
+        });
+    });
 }
 
 export function createRuntime(payload: RunPayload, runtimeDeps: RuntimeDeps): HostedRuntime {
@@ -66,8 +82,64 @@ export function createRuntime(payload: RunPayload, runtimeDeps: RuntimeDeps): Ho
     const store = runtimeDeps.createStore?.(payload, credentials)
         ?? (env['HOSTED_STORE_DIR'] ? new FolderObjectStore(env['HOSTED_STORE_DIR']) : null)
         ?? new S3ObjectStore({ bucket: payload.bucket, region: payload.region, prefix: payload.prefix, credentials });
-    const fetchKey = runtimeDeps.fetchKey ?? (env['HOSTED_KEY_BASE64'] ? async () => Buffer.from(env['HOSTED_KEY_BASE64']!, 'base64') : null) ?? (async (p: RunPayload, c: CredentialSource) =>
-        Buffer.from((await getParameter(p.keyParameter, p.region, c)).trim(), 'base64'));
+    // Local runs keep "parameters" as files in HOSTED_SECRETS_DIR instead of Parameter Store.
+    const secretsDir = env['HOSTED_SECRETS_DIR'];
+    const secretFile = (name: string) => path.join(secretsDir!, name.replace(/^\/+/, '').replace(/\//g, '__'));
+    const fetchKey = runtimeDeps.fetchKey ?? (env['HOSTED_KEY_BASE64'] ? async () => Buffer.from(env['HOSTED_KEY_BASE64']!, 'base64') : null)
+        ?? (secretsDir ? async (p: RunPayload) => Buffer.from(fs.readFileSync(secretFile(p.keyParameter), 'utf8').trim(), 'base64') : null)
+        ?? (async (p: RunPayload, c: CredentialSource) => Buffer.from((await getParameter(p.keyParameter, p.region, c)).trim(), 'base64'));
+
+    const putSecret = runtimeDeps.putSecret ?? (secretsDir ? async (name: string, value: string, overwrite: boolean) => {
+        fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
+        try {
+            fs.writeFileSync(secretFile(name), value, { mode: 0o600, flag: overwrite ? 'w' : 'wx' });
+            return true;
+        } catch (error: any) {
+            if (error?.code === 'EEXIST') return false;
+            throw error;
+        }
+    } : null) ?? ((name: string, value: string, overwrite: boolean) =>
+        putSecureParameter(name, value, payload.region, credentials, { overwrite, description: `Hosted NalamDesk ${payload.clinicId}` }));
+    const initVault = runtimeDeps.initVault ?? runInit;
+
+    /**
+     * First boot of a new clinic: make its key and vault here, upload them, and
+     * leave the one-time sign-in details in Parameter Store for the operator.
+     */
+    const provision = async (setup: NonNullable<RunPayload['provision']>) => {
+        // A key left by an attempt that died before uploading is reused: no vault exists yet.
+        const fresh = randomBytes(32);
+        const key = await putSecret(payload.keyParameter, fresh.toString('base64'), false) ? fresh : await fetchKey(payload, credentials);
+        if (key.length !== 32) throw new Error('The clinic key in Parameter Store is not a NalamDesk key.');
+        fs.rmSync(dataDir, { recursive: true, force: true });
+        fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+        fs.mkdirSync(path.dirname(keyPath), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(keyPath, key, { mode: 0o600 });
+        const work = fs.mkdtempSync(path.join(path.dirname(keyPath), 'init-'));
+        try {
+            const adminPassword = randomBytes(12).toString('base64url');
+            const passwordFile = path.join(work, 'admin-password');
+            fs.writeFileSync(passwordFile, adminPassword, { mode: 0o600 });
+            const output = await initVault({
+                ...env, NALAMDESK_NO_DOTENV: '1', NALAMDESK_DATA_DIR: dataDir, NALAMDESK_KEY_PROVIDER: 'key-file',
+                NALAMDESK_KEY_FILE: keyPath, NALAMDESK_ADMIN_PASSWORD_FILE: passwordFile
+            }, setup.clinicName);
+            const recoveryCode = /Recovery code:\s+(\S+)/.exec(output)?.[1];
+            if (!recoveryCode) throw new Error('init did not print a recovery code.');
+            const { joinCode } = await seedVault(config, store, true);
+            await putSecret(setup.handoffParameter, JSON.stringify({
+                clinicId: payload.clinicId, clinicName: setup.clinicName, adminUser: 'admin', adminPassword, recoveryCode,
+                firstJoinCode: joinCode, joinCodeValidUntil: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+                createdAt: new Date().toISOString(),
+                note: 'Shown once to the clinic. Delete this parameter after handing it over.'
+            }), true);
+            io.out(`Provisioned clinic ${payload.clinicId}; sign-in details are in ${setup.handoffParameter}.`);
+        } finally {
+            fs.rmSync(work, { recursive: true, force: true });
+        }
+        // Start from the bucket like every other boot.
+        fs.rmSync(dataDir, { recursive: true, force: true });
+    };
 
     let opened: Awaited<ReturnType<typeof unlock>> | null = null;
     let streamer: VaultStreamer | null = null;
@@ -80,6 +152,7 @@ export function createRuntime(payload: RunPayload, runtimeDeps: RuntimeDeps): Ho
 
     return {
         async restore(until?: StreamPosition) {
+            if (payload.provision && !until && !await store.get(MANIFEST_KEY)) await provision(payload.provision);
             if (!fs.existsSync(keyPath)) {
                 const key = await fetchKey(payload, credentials);
                 if (key.length !== 32) throw new Error('The clinic key in Parameter Store is not a NalamDesk key.');
@@ -137,14 +210,21 @@ async function seed(env: NodeJS.ProcessEnv): Promise<number> {
     if (await store.get(MANIFEST_KEY) && env['HOSTED_SEED_FORCE'] !== '1') {
         throw new Error(`${store.description} already holds a vault. Nothing was uploaded.`);
     }
+    const { joinCode } = await seedVault(config, store, env['HOSTED_SEED_JOIN_CODE'] !== '0');
+    if (joinCode) io.out(`First join code (valid 24 hours): ${joinCode}`);
+    return 0;
+}
+
+/** Uploads the vault in `config.dataDir` as the store's first generation, optionally issuing the first join code. */
+async function seedVault(config: ServerConfig, store: ObjectStore, issueJoinCode: boolean): Promise<{ joinCode: string | null }> {
     const { vault, database } = await unlock(config, io, deps);
     try {
         VaultStreamer.prepare(vault.getDb());
         let joinCode: string | null = null;
-        if (env['HOSTED_SEED_JOIN_CODE'] !== '0') {
+        if (issueJoinCode) {
             // The clinic's first browser joins with this code; admins issue the rest in the app.
             writeServingState(config.dataDir, servingStateFrom({ behindProxy: true }));
-            const issued = deps.createDeviceAdmin(database, config, env).issueJoinCode({ deviceName: null, ttlMs: 24 * 60 * 60_000 });
+            const issued = deps.createDeviceAdmin(database, config, process.env).issueJoinCode({ deviceName: null, ttlMs: 24 * 60 * 60_000 });
             database.logAudit('JOIN_CODE_ISSUE', 'join_codes', null, null, 'Issued the first join code while seeding the hosted vault');
             joinCode = issued.code;
         }
@@ -152,8 +232,7 @@ async function seed(env: NodeJS.ProcessEnv): Promise<number> {
         const position = await streamer.begin();
         await streamer.sync();
         io.out(`Uploaded the vault to ${store.description} (generation ${position.generation}).`);
-        if (joinCode) io.out(`First join code (valid 24 hours): ${joinCode}`);
-        return 0;
+        return { joinCode };
     } finally {
         vault.closeDb();
     }

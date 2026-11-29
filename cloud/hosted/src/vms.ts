@@ -70,6 +70,8 @@ export class MicrovmControl implements VmControl {
         const payload = {
             clinicId: record.clinicId, region: this.settings.region, bucket: record.bucket, prefix: record.prefix,
             keyParameter: record.keyParameter, controlSecret: secret, role, idleMinutes: this.settings.idleMinutes,
+            // Only a never-started clinic's serving VM may make a vault, and only into an empty bucket.
+            ...(role === 'serve' && record.provision ? { provision: record.provision } : {}),
             // Every VM resumes the same memory snapshot; this seeds its random numbers apart.
             entropy: randomBytes(32).toString('base64')
         };

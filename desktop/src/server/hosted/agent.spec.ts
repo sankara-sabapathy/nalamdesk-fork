@@ -179,5 +179,9 @@ describe('HostedAgent', () => {
         expect(parseRunPayload({ ...PAYLOAD, role: 'anything' }).role).toBe('serve');
         expect(() => parseRunPayload({ ...PAYLOAD, idleMinutes: 0 })).toThrow(/idleMinutes/);
         expect(parseRunPayload({ ...PAYLOAD, idleMinutes: 5 }).idleMinutes).toBe(5);
+        const provision = { clinicName: 'Demo Clinic', handoffParameter: '/nalamdesk/hosted/s/clinics/demo/handoff' };
+        expect(parseRunPayload({ ...PAYLOAD, provision }).provision).toEqual(provision);
+        expect(parseRunPayload({ ...PAYLOAD, role: 'standby', provision }).provision).toBeUndefined();
+        expect(() => parseRunPayload({ ...PAYLOAD, provision: { ...provision, handoffParameter: 'no-slash' } })).toThrow(/handoffParameter/);
     });
 });

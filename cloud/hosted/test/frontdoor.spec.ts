@@ -11,7 +11,9 @@ class FakeVms implements VmControl {
     next = 1;
     failPromote = false;
     constructor(private readonly clock: { t: number }) {}
-    async run(_record: ClinicRecord, role: 'serve' | 'standby'): Promise<VmRef> {
+    provisioned: string[] = [];
+    async run(record: ClinicRecord, role: 'serve' | 'standby'): Promise<VmRef> {
+        if (record.provision) this.provisioned.push(`${role} ${record.provision.clinicName}`);
         const ref = { id: `vm-${this.next++}`, endpoint: 'e', secret: 's', startedAt: this.clock.t };
         this.vms.set(ref.id, { ref, role, agent: { state: 'booting', failure: null, inFlight: 0, idleForMs: 0 }, alive: true, served: [] });
         this.log.push(`run ${ref.id} ${role}`);
@@ -51,7 +53,7 @@ describe('FrontDoor', () => {
         directory = new MemoryDirectory();
         directory.rows.set('demo', {
             clinicId: 'demo', version: 1, status: 'active', bucket: 'b', prefix: '', keyParameter: '/k', roleArn: 'arn:role',
-            state: 'asleep', stateSince: 0, vm: null, standby: null, handoverNotBefore: 0
+            state: 'asleep', stateSince: 0, vm: null, standby: null, handoverNotBefore: 0, provision: null
         });
         vms = new FakeVms(clock);
         door = new FrontDoor({
@@ -73,6 +75,14 @@ describe('FrontDoor', () => {
         expect(await body(await door.route('demo', req, true))).toEqual({ vm: 'vm-1' });
         expect(vms.log).toEqual(['run vm-1 serve']);
         expect((await directory.get('demo'))!.state).toBe('serving');
+    });
+
+    it('sets up a new clinic on its first boot only', async () => {
+        const row = directory.rows.get('demo')!;
+        row.provision = { clinicName: 'Demo Clinic', handoffParameter: '/h' };
+        expect(await body(await door.route('demo', req, true))).toEqual({ vm: 'vm-1' });
+        expect(vms.provisioned).toEqual(['serve Demo Clinic']);
+        expect((await directory.get('demo'))!.provision).toBeNull();
     });
 
     it('answers CLINIC_STARTING when the boot takes longer than the hold', async () => {

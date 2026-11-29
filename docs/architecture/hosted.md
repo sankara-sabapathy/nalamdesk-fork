@@ -48,25 +48,49 @@ process, so no two VMs share random-number state.
 
 ## Running it
 
+The **Deploy Hosted** workflow deploys the sandbox on every merge to master
+that touches hosted code, and production when run by hand. It uses the same
+GitHub OIDC role and environments as Deploy Cloud. One stack holds the
+front door, the clinic MicroVM image and every clinic listed for the stage
+in `cloud/hosted/clinics.json`.
+
+To add a clinic, add `{ "id": "sunrise", "name": "Sunrise Clinic" }` under
+the stage and merge. The stack gives the clinic its own bucket and role and
+a directory row. Its first VM finds the bucket empty, makes the vault key
+(a Parameter Store SecureString), runs `nalamdesk-server init`, uploads the
+vault and writes the one-time sign-in details:
+
 ```
-cd cloud/hosted && npm ci
-(cd ../../desktop && npm ci && npm run build:web)
-npx cdk deploy -c stage=sandbox            # add -c hostedLogs=on for CloudWatch logs
-# -c idleMinutes=1 and -c handoverMinutes=4 shorten the sleep and the 5-hour handover, for testing
-npm run build-image -- --stage sandbox     # builds and publishes the MicroVM image
-npm run create-clinic -- --stage sandbox --clinic sunrise --name "Sunrise Clinic"
-npm run delete-clinic -- --stage sandbox --clinic sunrise --yes
+aws ssm get-parameter --with-decryption --name /nalamdesk/hosted/<stage>/clinics/<id>/handoff
 ```
 
-`create-clinic` prints the clinic's link (`<front door>/c/<clinic>`), the
-admin password, the recovery code and a first join code for the clinic's
-first browser. Admins issue join codes for other browsers in the app.
-With `-c domain=clinics.example.in` (and DNS pointing there),
+That holds the admin password, the recovery code and a first join code
+(24 hours) for the clinic's first browser. Admins issue join codes for
+other browsers in the app. Hand it over and delete the parameter. The
+workflow wakes each clinic after a deploy, so a new clinic is ready when it
+finishes. Only a clinic that has never served may make a vault, and only
+into an empty bucket; a bucket that holds a vault is always restored.
+
+Removing a clinic from the list disables it and deletes its role; its
+bucket is kept. Its key and handoff parameters are not managed by the
+stack.
+
+By hand (needs the desktop server and web UI built first):
+
+```
+(cd desktop && npm ci --ignore-scripts && npm run build:server && npm run build:web)
+cd cloud/hosted && npm ci
+npx cdk deploy -c stage=sandbox            # add -c hostedLogs=on for CloudWatch logs
+# -c idleMinutes=1 and -c handoverMinutes=4 shorten the sleep and the 5-hour handover, for testing
+```
+
+A clinic's link is `<front door>/c/<clinic>`. With
+`-c domain=clinics.example.in` (and DNS pointing there),
 `<clinic>.clinics.example.in` names the clinic instead of the link's cookie.
 
 Logs are off by default everywhere: the front door's role has no
 CloudWatch permissions and MicroVMs run with logging disabled. Deploy with
-`-c hostedLogs=on` (and build the image with `--logs`) to turn them on.
+`-c hostedLogs=on` to turn them on.
 
 ## Cost shape
 

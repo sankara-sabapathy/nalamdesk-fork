@@ -159,7 +159,7 @@ export class FrontDoor {
         }
         const status = await this.vms.status(row.vm);
         if (status?.state === 'serving') {
-            await this.directory.replace(row, { ...row, state: 'serving', stateSince: this.now() });
+            await this.directory.replace(row, { ...row, state: 'serving', stateSince: this.now(), provision: null });
             this.log(`${row.clinicId}: serving after ${this.now() - row.vm.startedAt} ms.`);
             return 'ready';
         }

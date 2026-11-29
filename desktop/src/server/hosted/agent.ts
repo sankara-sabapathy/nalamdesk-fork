@@ -30,6 +30,12 @@ export interface RunPayload {
     role: 'serve' | 'standby';
     /** Minutes without a user request before the clinic sleeps; the front door sets it. */
     idleMinutes?: number;
+    /**
+     * Set only for a clinic that was never started: with an empty bucket, the VM
+     * makes the vault itself and leaves the one-time sign-in details in
+     * `handoffParameter`. A bucket that holds a vault is always restored instead.
+     */
+    provision?: { clinicName: string; handoffParameter: string };
 }
 
 /** What the agent drives; main.ts builds it over the real vault and server. */
@@ -357,8 +363,17 @@ export function parseRunPayload(value: any): RunPayload {
         keyParameter: text('keyParameter', /^\/[A-Za-z0-9/_.-]{1,500}$/),
         controlSecret: text('controlSecret', /^[A-Za-z0-9_-]{32,128}$/),
         role,
-        ...(value?.idleMinutes === undefined ? {} : { idleMinutes: idleMinutes(value.idleMinutes) })
+        ...(value?.idleMinutes === undefined ? {} : { idleMinutes: idleMinutes(value.idleMinutes) }),
+        ...(value?.provision && role === 'serve' ? { provision: {
+            clinicName: provisionText(value.provision.clinicName, 'provision.clinicName', /^[^\x00-\x1f]{1,120}$/),
+            handoffParameter: provisionText(value.provision.handoffParameter, 'provision.handoffParameter', /^\/[A-Za-z0-9/_.-]{1,500}$/)
+        } } : {})
     };
+}
+
+function provisionText(value: unknown, name: string, pattern: RegExp): string {
+    if (typeof value !== 'string' || !pattern.test(value)) throw new Error(`${name} is missing or invalid.`);
+    return value;
 }
 
 function idleMinutes(value: unknown): number {

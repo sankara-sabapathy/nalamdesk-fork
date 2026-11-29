@@ -1,6 +1,5 @@
 import * as http from 'node:http';
 import * as path from 'node:path';
-import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { DynamoDirectory } from './directory.js';
 import { FrontDoor } from './frontdoor.js';
 import { createHandler } from './http.js';
@@ -16,17 +15,9 @@ const required = (name: string) => {
     return value;
 };
 
-const ssm = new SSMClient({ region });
-let image: { value: { arn: string; version: string }; at: number } | null = null;
-/** The current MicroVM image, published by scripts/build-image.ts; re-read every minute. */
-async function currentImage(): Promise<{ arn: string; version: string }> {
-    if (image && Date.now() - image.at < 60_000) return image.value;
-    const res = await ssm.send(new GetParameterCommand({ Name: required('HOSTED_IMAGE_PARAM') }));
-    const value = JSON.parse(res.Parameter?.Value ?? '{}');
-    if (!value.arn || !value.version) throw new Error('The hosted image parameter has no arn and version.');
-    image = { value, at: Date.now() };
-    return value;
-}
+// The stack deploys a new front-door revision whenever the clinic image changes.
+const image = { arn: required('HOSTED_IMAGE_ARN'), version: required('HOSTED_IMAGE_VERSION') };
+const currentImage = async () => image;
 
 const frontDoor = new FrontDoor({
     directory: new DynamoDirectory(required('HOSTED_DIRECTORY_TABLE')),
