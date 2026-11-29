@@ -113,5 +113,6 @@ describe('sign-up checks', () => {
         expect(validateSignup({ ...base, clinicId: 'admin' })).toEqual({ errors: { clinicId: expect.stringContaining('reserved') } });
         expect(validateSignup({ ...base, clinicId: 'a--b' })).toEqual({ errors: { clinicId: expect.stringContaining('single hyphens') } });
         expect('request' in validateSignup({ ...base, clinicId: 'a-clinic' })).toBe(true);
+        expect(validateSignup({ ...base, clinicName: 'S', clinicId: '' })).toEqual({ errors: { clinicName: expect.any(String) } });
     });
 });

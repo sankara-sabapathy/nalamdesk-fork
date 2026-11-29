@@ -59,7 +59,11 @@ export function validateSignup(form: Record<string, string>): { request: SignupR
     for (const [field, value] of Object.entries({ clinicName, contactName, email, phone, city, notes })) {
         if (value.length > LIMITS[field as keyof typeof LIMITS]) errors[field as SignupField] = `Keep this under ${LIMITS[field as keyof typeof LIMITS]} characters.`;
     }
-    if (!CLINIC_ID.test(clinicId) || clinicId.includes('--')) {
+    const linkGiven = String(form['clinicId'] ?? '').trim() !== '';
+    // A link made from a name that is itself wrong would only repeat the name's error.
+    if (!linkGiven && errors.clinicName) {
+        // Nothing to add.
+    } else if (!CLINIC_ID.test(clinicId) || clinicId.includes('--')) {
         errors.clinicId = 'Use 2 to 41 lowercase letters, digits and single hyphens, starting with a letter or digit.';
     } else if (RESERVED.has(clinicId)) {
         errors.clinicId = 'That name is reserved. Pick another.';
