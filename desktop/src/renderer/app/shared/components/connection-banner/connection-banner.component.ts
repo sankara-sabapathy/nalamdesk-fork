@@ -15,6 +15,16 @@ export interface BannerView {
 export function bannerFor(state: ConnectionState, isAppClient: boolean): BannerView | null {
   switch (state.kind) {
     case 'unreachable':
+      // Hosted NalamDesk: the clinic's server sleeps when unused and starts on demand.
+      if (state.reason === 'asleep') {
+        return { tone: 'warning', title: 'Your clinic is asleep', detail: 'It wakes up on your next click. That takes a few seconds.' };
+      }
+      if (state.reason === 'starting') {
+        return { tone: 'warning', title: 'Starting your clinic…', detail: 'This usually takes a few seconds.' };
+      }
+      if (state.reason === 'handover') {
+        return { tone: 'warning', title: 'Switching to a fresh server…', detail: 'Your work continues in a moment.' };
+      }
       return {
         tone: 'warning',
         title: 'Cannot reach the NalamDesk Server',

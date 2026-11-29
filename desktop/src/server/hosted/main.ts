@@ -170,18 +170,61 @@ function runAgent(env: NodeJS.ProcessEnv): void {
         createRuntime: (payload) => createRuntime(payload, { env, innerPort })
     });
     http.createServer(agent.ingressHandler).listen(ingressPort, '0.0.0.0');
-    http.createServer(agent.hookHandler).listen(hookPort, '0.0.0.0');
-    io.out(`Hosted agent waiting for the run hook (ingress ${ingressPort}, hooks ${hookPort}).`);
+    if (hookPort) http.createServer(agent.hookHandler).listen(hookPort, '0.0.0.0');
+    io.out(`Hosted agent listening (ingress ${ingressPort}${hookPort ? `, hooks ${hookPort}` : ''}).`);
     // Local runs (no MicroVM) can boot straight from the environment.
     if (env['HOSTED_RUN_PAYLOAD']) {
         const { parseRunPayload } = require('./agent') as typeof import('./agent');
-        agent.boot(parseRunPayload(JSON.parse(env['HOSTED_RUN_PAYLOAD'])), 'local');
+        agent.boot(parseRunPayload(JSON.parse(env['HOSTED_RUN_PAYLOAD'])), env['HOSTED_MICROVM_ID'] || 'local');
     }
+}
+
+/**
+ * What the MicroVM image starts. The image is a memory snapshot taken at
+ * build time, so every VM resumes with the same process state, including the
+ * random number generator. This process only waits for the run hook; it then
+ * mixes the front door's entropy into the kernel pool and starts the agent as
+ * a fresh child process, which seeds its own generator from the kernel.
+ */
+function runLauncher(env: NodeJS.ProcessEnv): void {
+    const hookPort = Number(env['HOSTED_HOOK_PORT'] || 9001);
+    let child: import('child_process').ChildProcess | null = null;
+    http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+            const hook = (req.url ?? '').split('?')[0];
+            if (hook === '/aws/lambda-microvms/runtime/v1/run' && !child) {
+                try {
+                    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+                    const raw = typeof body.runHookPayload === 'string' ? body.runHookPayload : JSON.stringify(body.runHookPayload ?? {});
+                    const entropy = JSON.parse(raw)?.entropy;
+                    if (typeof entropy === 'string' && entropy.length >= 32) {
+                        try { fs.writeFileSync('/dev/urandom', Buffer.from(entropy, 'base64')); } catch { /* not Linux */ }
+                    }
+                    child = require('child_process').spawn(process.execPath, [__filename, 'agent'], {
+                        env: { ...env, HOSTED_HOOK_PORT: '0', HOSTED_RUN_PAYLOAD: raw, HOSTED_MICROVM_ID: String(body.microvmId ?? '') },
+                        stdio: 'inherit'
+                    });
+                    child!.on('exit', (code) => { io.err(`Hosted agent exited (${code}).`); });
+                } catch (error: any) {
+                    io.err(`Run hook failed: ${error?.message ?? error}`);
+                }
+            } else if (hook === '/aws/lambda-microvms/runtime/v1/terminate' && child) {
+                child.kill('SIGTERM');
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('{}');
+        });
+    }).listen(hookPort, '0.0.0.0');
+    io.out(`Hosted launcher waiting for the run hook on ${hookPort}.`);
 }
 
 if (require.main === module) {
     const command = process.argv[2] ?? 'agent';
-    if (command === 'agent') {
+    if (command === 'launcher') {
+        runLauncher(process.env);
+    } else if (command === 'agent') {
         runAgent(process.env);
     } else if (command === 'seed') {
         seed(process.env).then((code) => process.exit(code), (error) => {
@@ -189,7 +232,7 @@ if (require.main === module) {
             process.exit(1);
         });
     } else {
-        io.err(`Unknown command ${command}. Use agent or seed.`);
+        io.err(`Unknown command ${command}. Use launcher, agent or seed.`);
         process.exit(2);
     }
 }

@@ -48,10 +48,28 @@ export interface TokenStore {
 export type ConnectionState =
     | { kind: 'connecting' }
     | { kind: 'connected'; serverVersion?: string }
-    | { kind: 'unreachable'; since: number }
+    /** `reason` comes from hosted NalamDesk, where a clinic's server sleeps and wakes. */
+    | { kind: 'unreachable'; since: number; reason?: HostedPause }
     | { kind: 'upgrade'; side: 'client' | 'server'; serverVersion?: string }
     | { kind: 'signed-out' }
     | { kind: 'device-revoked' };
+
+/** Why a hosted clinic's server is briefly away (cloud/hosted). Other servers never send these. */
+export type HostedPause = 'asleep' | 'starting' | 'handover';
+
+const HOSTED_PAUSES: Record<string, HostedPause> = {
+    CLINIC_ASLEEP: 'asleep', CLINIC_STARTING: 'starting', HANDING_OVER: 'handover'
+};
+/** Asks hosted NalamDesk to start a sleeping clinic for this request. */
+export const WAKE_HEADER = 'x-nalamdesk-wake';
+const HOSTED_RETRY_MS = 2_000;
+const HOSTED_RETRY_LIMIT = 45;
+
+function hostedPause(res: TransportResponse): HostedPause | null {
+    if (res.status !== 503) return null;
+    const error = errorOf(parseJson(res.body), '');
+    return HOSTED_PAUSES[error] ?? null;
+}
 
 export interface ServerHello {
     product: string;
@@ -91,6 +109,11 @@ export interface ServerEventMessage {
 
 export class ServerUnreachableError extends Error {
     constructor() { super('SERVER_UNREACHABLE'); this.name = 'ServerUnreachableError'; }
+}
+
+/** A hosted clinic is asleep; it wakes on the next request a person makes. */
+export class ClinicAsleepError extends Error {
+    constructor() { super('CLINIC_ASLEEP'); this.name = 'ClinicAsleepError'; }
 }
 
 export class UpgradeRequiredError extends Error {
@@ -211,7 +234,8 @@ export class ServerClient {
 
     /** Unauthenticated: who the server is and whether we can talk to it. */
     async hello(): Promise<ServerHello> {
-        const res = await this.send({ method: 'GET', path: '/api/server/hello', headers: {} });
+        // Opening the app is a reason to wake a sleeping hosted clinic; background probes are not.
+        const res = await this.send({ method: 'GET', path: '/api/server/hello', headers: { [WAKE_HEADER]: '1' } });
         const hello = parseJson(res.body) as ServerHello;
         const verdict = checkServerHello(hello);
         if (!verdict.ok) {
@@ -320,7 +344,13 @@ export class ServerClient {
         lastEventId: string | null,
         onId: (id: string) => void
     ): Promise<'retry' | 'stop'> {
-        if (!(await this.ensureFreshToken())) return 'stop';
+        try {
+            if (!(await this.ensureFreshToken(false))) return 'stop';
+        } catch (error) {
+            // A sleeping hosted clinic: keep the session and try again later.
+            if (error instanceof ClinicAsleepError) return 'retry';
+            throw error;
+        }
         const tokens = this.options.tokens.get();
         if (!tokens) return 'stop';
         const parse = createSseParser(({ id, event, data }) => {
@@ -353,24 +383,31 @@ export class ServerClient {
                 this.setState({ kind: 'device-revoked' });
                 return 'stop';
             }
-            return (await this.refresh()) ? 'retry' : 'stop';
+            try {
+                return (await this.refresh(false)) ? 'retry' : 'stop';
+            } catch (error) {
+                if (error instanceof ClinicAsleepError) return 'retry';
+                throw error;
+            }
         }
         if (result.status === 426) {
             this.handleUpgrade(result.body ?? '');
             return 'stop';
         }
+        const pause = hostedPause({ status: result.status, headers: {}, body: result.body ?? '' });
+        if (pause) this.setState({ kind: 'unreachable', since: this.now(), reason: pause });
         return 'retry';
     }
 
     private async authorized(req: TransportRequest): Promise<TransportResponse> {
-        if (!(await this.ensureFreshToken())) throw new SessionExpiredError();
+        if (!(await this.ensureFreshToken(true))) throw new SessionExpiredError();
         const first = await this.sendWithToken(req);
         if (first.status !== 401) return first;
         if (errorOf(parseJson(first.body), '') === 'DEVICE_NOT_JOINED') {
             this.setState({ kind: 'device-revoked' });
             throw new SessionExpiredError('DEVICE_NOT_JOINED');
         }
-        if (!(await this.refresh())) throw new SessionExpiredError();
+        if (!(await this.refresh(true))) throw new SessionExpiredError();
         const second = await this.sendWithToken(req);
         if (second.status === 401) {
             this.endSession();
@@ -386,7 +423,7 @@ export class ServerClient {
     }
 
     /** Refreshes ahead of expiry; false when there is no session left. */
-    private async ensureFreshToken(): Promise<boolean> {
+    private async ensureFreshToken(wake: boolean): Promise<boolean> {
         const tokens = this.options.tokens.get();
         if (!tokens) {
             this.endSession();
@@ -394,16 +431,20 @@ export class ServerClient {
         }
         if (tokens.expiresAt - this.now() > this.refreshMarginMs) return true;
         if (!tokens.refreshToken) return tokens.expiresAt > this.now();
-        return this.refresh();
+        return this.refresh(wake);
     }
 
     /** One refresh at a time: refresh tokens rotate and a replay ends the session. */
-    private refresh(): Promise<boolean> {
-        this.refreshing ??= this.doRefresh().finally(() => { this.refreshing = null; });
+    /**
+     * `wake` says a person is waiting on this refresh. Background refreshes
+     * (the live stream) must not wake a sleeping hosted clinic.
+     */
+    private refresh(wake: boolean): Promise<boolean> {
+        this.refreshing ??= this.doRefresh(wake).finally(() => { this.refreshing = null; });
         return this.refreshing;
     }
 
-    private async doRefresh(): Promise<boolean> {
+    private async doRefresh(wake: boolean): Promise<boolean> {
         const refreshToken = this.options.tokens.get()?.refreshToken;
         if (!refreshToken) {
             this.endSession();
@@ -412,9 +453,11 @@ export class ServerClient {
         const res = await this.send({
             method: 'POST',
             path: '/api/auth/refresh',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...(wake ? { [WAKE_HEADER]: '1' } : {}) },
             body: JSON.stringify({ refreshToken })
         });
+        // Asleep is not a rejected session: keep the refresh token for later.
+        if (hostedPause(res) === 'asleep') throw new ClinicAsleepError();
         const body = parseJson(res.body);
         if (res.status !== 200) {
             if (errorOf(body, '') === 'DEVICE_NOT_JOINED') this.setState({ kind: 'device-revoked' });
@@ -443,11 +486,19 @@ export class ServerClient {
     /** Every request: protocol header in, network failure and 426 handled. */
     private async send(req: TransportRequest): Promise<TransportResponse> {
         let res: TransportResponse;
-        try {
-            res = await this.options.transport.request(this.withProtocol(req));
-        } catch {
-            this.markUnreachable();
-            throw new ServerUnreachableError();
+        for (let attempt = 0; ; attempt++) {
+            try {
+                res = await this.options.transport.request(this.withProtocol(req));
+            } catch {
+                this.markUnreachable();
+                throw new ServerUnreachableError();
+            }
+            // A hosted clinic starting or switching servers: wait it out instead of failing the click.
+            const pause = hostedPause(res);
+            if (!pause) break;
+            this.setState({ kind: 'unreachable', since: this.now(), reason: pause });
+            if (pause === 'asleep' || attempt >= HOSTED_RETRY_LIMIT) return res;
+            await this.sleep(HOSTED_RETRY_MS);
         }
         if (res.status === 426) {
             throw new UpgradeRequiredError(this.handleUpgrade(res.body));
@@ -485,7 +536,9 @@ export class ServerClient {
                 delay = Math.min(delay * 2, this.retryMaxMs);
                 try {
                     const res = await this.options.transport.request(this.withProtocol({ method: 'GET', path: '/api/server/hello', headers: {} }));
+                    const pause = hostedPause(res);
                     if (res.status === 426) this.handleUpgrade(res.body);
+                    else if (pause) this.setState({ kind: 'unreachable', since: this.now(), reason: pause });
                     else this.setState({ kind: 'connected', serverVersion: res.headers['x-nalamdesk-server-version'] });
                 } catch {
                     // Still away; try again after the next delay.

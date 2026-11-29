@@ -56,7 +56,7 @@ export interface AgentOptions {
 export const CONTROL_HEADER = 'x-nalamdesk-control';
 const HOOK_PREFIX = '/aws/lambda-microvms/runtime/v1/';
 /** Requests that don't count as someone using the app. */
-const PASSIVE_PATHS = ['/api/events', '/api/server/hello'];
+const PASSIVE_PATHS = ['/api/events', '/api/server/hello', '/api/auth/refresh'];
 const STREAM_PATHS = ['/api/events'];
 const MAX_BODY = 32 * 1024 * 1024;
 
@@ -91,7 +91,7 @@ export class HostedAgent {
     readonly hookHandler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
         void (async () => {
             const url = req.url ?? '';
-            if (req.method !== 'POST' || !url.startsWith(HOOK_PREFIX)) return send(res, 404, { error: 'NOT_FOUND' });
+            if (!url.startsWith(HOOK_PREFIX)) return send(res, 404, { error: 'NOT_FOUND' });
             const hook = url.slice(HOOK_PREFIX.length).split('?')[0];
             const body = await readBody(req).catch(() => Buffer.alloc(0));
             if (hook === 'run') {
@@ -239,6 +239,7 @@ export class HostedAgent {
             failure: this.failure,
             startedAt: this.startedAt,
             lastActivity: this.lastActivity,
+            idleForMs: this.now() - this.lastActivity,
             inFlight: this.inFlight
         };
     }
@@ -261,6 +262,8 @@ export class HostedAgent {
     }
 
     private async promote(until: StreamPosition): Promise<void> {
+        // A retried promote (the front door lost the answer) is already done.
+        if (this.state === 'serving') return;
         if (this.state !== 'standby') throw new Error(`CANNOT_PROMOTE_${this.state.toUpperCase()}`);
         this.state = 'booting';
         try {

@@ -1,0 +1,176 @@
+import * as cdk from 'aws-cdk-lib';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as logs from 'aws-cdk-lib/aws-logs';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
+import type { Construct } from 'constructs';
+
+/**
+ * Hosted NalamDesk (docs/architecture/hosted.md): the front door Web Function,
+ * the clinic directory and the bucket that holds code for the front door and
+ * the MicroVM image. Clinics (bucket, key, role, directory row) are added by
+ * scripts/create-clinic.ts, and the image by scripts/build-image.ts.
+ *
+ * Cheap by construction: no NAT, no load balancer, no customer-managed KMS
+ * keys, on-demand DynamoDB, and no CloudWatch logs unless `logs` is set.
+ */
+
+export interface HostedStackProps extends cdk.StackProps {
+    stage: string;
+    frontDoorDir: string;
+    /** Writes CloudWatch logs for the front door (3-day retention). Off by default. */
+    logs: boolean;
+    /** <clinic>.<domain> names a clinic; without it, /c/<clinic> sets a cookie. */
+    domain?: string;
+    /** Removes the table and buckets with the stack (test stacks). */
+    ephemeral: boolean;
+    /** Minutes of uptime before a VM is handed over (default 300). Tests shorten it. */
+    handoverAfterMinutes?: number;
+}
+
+export const HOSTED_LIMITS = {
+    // The Web Function service rejects fewer than 2.
+    maxEnvironments: 2,
+    timeoutSeconds: 900,
+    // The service accepts 0, 100, 200 ... 10000.
+    rateLimitPerSecond: 100
+};
+
+export const clinicRolePrefix = (stage: string) => `nd-hosted-${stage}-clinic-`;
+export const imageParameter = (stage: string) => `/nalamdesk/hosted/${stage}/image`;
+
+export class HostedStack extends cdk.Stack {
+    constructor(scope: Construct, id: string, props: HostedStackProps) {
+        super(scope, id, props);
+        const { stage } = props;
+        const removalPolicy = props.ephemeral ? cdk.RemovalPolicy.DESTROY : cdk.RemovalPolicy.RETAIN;
+
+        const codeBucket = new s3.Bucket(this, 'Code', {
+            versioned: true,
+            encryption: s3.BucketEncryption.S3_MANAGED,
+            blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+            enforceSSL: true,
+            removalPolicy,
+            autoDeleteObjects: props.ephemeral,
+            lifecycleRules: [{ noncurrentVersionExpiration: cdk.Duration.days(7) }]
+        });
+        // The Web Function and MicroVM image services read their code from here.
+        codeBucket.addToResourcePolicy(new iam.PolicyStatement({
+            principals: [new iam.ServicePrincipal('lambda.amazonaws.com')],
+            actions: ['s3:GetObject', 's3:GetObjectVersion'],
+            resources: [codeBucket.arnForObjects('*')],
+            conditions: { StringEquals: { 'aws:SourceAccount': this.account } }
+        }));
+
+        const directory = new dynamodb.Table(this, 'Directory', {
+            partitionKey: { name: 'clinicId', type: dynamodb.AttributeType.STRING },
+            billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+            removalPolicy
+        });
+
+        // Used by scripts/build-image.ts to build the clinic MicroVM image.
+        const buildRole = new iam.Role(this, 'ImageBuildRole', {
+            assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
+            description: 'Builds the hosted NalamDesk MicroVM image'
+        });
+        codeBucket.grantRead(buildRole, 'images/*');
+
+        const role = new iam.Role(this, 'FrontDoorRole', {
+            assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
+            description: 'Hosted NalamDesk front door'
+        });
+        directory.grant(role, 'dynamodb:GetItem', 'dynamodb:UpdateItem');
+        role.addToPolicy(new iam.PolicyStatement({
+            actions: ['lambda:RunMicrovm', 'lambda:GetMicrovm', 'lambda:TerminateMicrovm', 'lambda:CreateMicrovmAuthToken'],
+            resources: ['*']
+        }));
+        // RunMicrovm also checks the AWS-managed ingress and egress connectors it is given.
+        role.addToPolicy(new iam.PolicyStatement({
+            actions: ['lambda:PassNetworkConnector'],
+            resources: [`arn:${this.partition}:lambda:${this.region}:aws:network-connector:*`]
+        }));
+        role.addToPolicy(new iam.PolicyStatement({
+            actions: ['iam:PassRole'],
+            resources: [`arn:${this.partition}:iam::${this.account}:role/${clinicRolePrefix(stage)}*`]
+        }));
+        role.addToPolicy(new iam.PolicyStatement({
+            actions: ['ssm:GetParameter'],
+            resources: [`arn:${this.partition}:ssm:${this.region}:${this.account}:parameter${imageParameter(stage)}`]
+        }));
+
+        let telemetryConfig: Record<string, unknown> | undefined;
+        if (props.logs) {
+            const logGroup = new logs.LogGroup(this, 'FrontDoorLogs', {
+                // The Web Function service writes only to groups under /aws/lambda/web/.
+                logGroupName: `/aws/lambda/web/nalamdesk-hosted-${stage}`,
+                retention: logs.RetentionDays.THREE_DAYS,
+                removalPolicy: cdk.RemovalPolicy.DESTROY
+            });
+            logGroup.grantWrite(role);
+            telemetryConfig = { loggingConfig: { logGroup: logGroup.logGroupName, applicationLogLevel: 'INFO', systemLogLevel: 'WARN' } };
+        }
+
+        const code = new s3deploy.BucketDeployment(this, 'FrontDoorCode', {
+            sources: [s3deploy.Source.asset(props.frontDoorDir)],
+            destinationBucket: codeBucket,
+            destinationKeyPrefix: 'frontdoor/',
+            extract: false,
+            prune: false,
+            retainOnDelete: !props.ephemeral
+        });
+        const functionName = `nalamdesk-hosted-${stage}`;
+        const fn = new lambda.CfnWebFunction(this, 'FrontDoor', { functionName });
+        const revision = new lambda.CfnWebFunctionRevision(this, 'FrontDoorRevision', {
+            functionName,
+            description: 'Hosted NalamDesk front door',
+            buildConfig: {
+                codeConfig: {
+                    s3Object: {
+                        bucket: codeBucket.bucketName,
+                        key: cdk.Fn.join('', ['frontdoor/', cdk.Fn.select(0, code.objectKeys)]),
+                        versionId: cdk.Fn.select(0, code.objectVersionIds)
+                    }
+                },
+                runtimeConfig: { runtime: 'nodejs24.x' }
+            },
+            serviceConfig: {
+                executionRoleArn: role.roleArn,
+                timeoutSeconds: HOSTED_LIMITS.timeoutSeconds,
+                environmentVariables: {
+                    NODE_ENV: 'production',
+                    HOSTED_DIRECTORY_TABLE: directory.tableName,
+                    HOSTED_IMAGE_PARAM: imageParameter(stage),
+                    HOSTED_LOGS: props.logs ? 'on' : 'off',
+                    ...(props.domain ? { HOSTED_DOMAIN: props.domain } : {}),
+                    ...(props.handoverAfterMinutes ? {
+                        HOSTED_HANDOVER_AFTER_MINUTES: String(props.handoverAfterMinutes),
+                        HOSTED_FORCE_HANDOVER_AFTER_MINUTES: String(props.handoverAfterMinutes + 60)
+                    } : {})
+                },
+                ...(telemetryConfig ? { telemetryConfig } : {})
+            }
+        });
+        revision.node.addDependency(fn);
+        revision.node.addDependency(code, role);
+        const endpoint = new lambda.CfnWebFunctionEndpoint(this, 'FrontDoorEndpoint', {
+            functionName,
+            endpointName: 'public',
+            endpointType: 'HomeRegion',
+            // Clinics sign in through NalamDesk itself; the endpoint is public.
+            authType: 'ApplicationManaged',
+            revisionWeights: [{ revisionId: revision.attrRevisionId, weight: 100 }],
+            scalingConfig: { maxEnvironments: HOSTED_LIMITS.maxEnvironments },
+            throttleConfig: { rateLimit: HOSTED_LIMITS.rateLimitPerSecond }
+        });
+        endpoint.node.addDependency(fn);
+
+        new cdk.CfnOutput(this, 'FrontDoorUrl', { value: cdk.Fn.join('', ['https://', endpoint.attrDomainName]) });
+        new cdk.CfnOutput(this, 'CodeBucketName', { value: codeBucket.bucketName });
+        new cdk.CfnOutput(this, 'DirectoryTableName', { value: directory.tableName });
+        new cdk.CfnOutput(this, 'ImageBuildRoleArn', { value: buildRole.roleArn });
+        new cdk.CfnOutput(this, 'ImageParameterName', { value: imageParameter(stage) });
+        new cdk.CfnOutput(this, 'ClinicRolePrefix', { value: clinicRolePrefix(stage) });
+    }
+}
