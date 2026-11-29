@@ -18,13 +18,13 @@ export const PAGE_HEADERS = {
 const escape = (value: string) => value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 const STYLE = `
-:root { --bg: #f4f6f8; --card: #ffffff; --text: #17212b; --muted: #5b6875; --line: #d9dee3; --accent: #0f766e; --accent-text: #ffffff; --error: #b42318; --notice: #e7f5f3; }
-@media (prefers-color-scheme: dark) { :root { --bg: #0f1418; --card: #182027; --text: #e6ebef; --muted: #9aa7b2; --line: #2b3640; --accent: #2dd4bf; --accent-text: #07201d; --error: #ff8a80; --notice: #12302c; } }
+:root { --bg: #eef2f5; --card: #ffffff; --text: #0f172a; --muted: #475569; --line: #dbe2ea; --accent: #1868db; --accent-hover: #1457b8; --accent-text: #ffffff; --link: #1868db; --error: #b42318; --notice: #e8f0fc; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0e1626; --card: #101828; --text: #e6ebf2; --muted: #94a3b8; --line: #243147; --accent: #1868db; --accent-hover: #2f7ae5; --accent-text: #ffffff; --link: #7fb0f5; --error: #ff8a80; --notice: #13254a; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 440px; margin: 0 auto; padding: 48px 16px; }
-.brand { font-weight: 700; font-size: 22px; letter-spacing: -0.01em; margin: 0 0 4px; }
-.brand span { color: var(--accent); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 22px; letter-spacing: -0.01em; margin: 0 0 6px; }
+.brand img { width: 36px; height: 36px; border-radius: 8px; background: #ffffff; }
 .lead { color: var(--muted); margin: 0 0 28px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 24px; margin-bottom: 16px; }
 h1, h2 { font-size: 18px; margin: 0 0 6px; }
@@ -38,14 +38,16 @@ textarea { min-height: 80px; resize: vertical; }
 .prefix { display: flex; align-items: stretch; }
 .prefix span { padding: 10px 10px; border: 1px solid var(--line); border-right: 0; border-radius: 8px 0 0 8px; color: var(--muted); font-size: 14px; display: flex; align-items: center; white-space: nowrap; }
 .prefix input { border-radius: 0 8px 8px 0; }
+button:hover, .button:hover { background: var(--accent-hover); }
+.secondary:hover { background: var(--notice); }
 button, .button { display: inline-block; width: 100%; margin-top: 20px; padding: 11px 16px; font: inherit; font-weight: 600; text-align: center; text-decoration: none; color: var(--accent-text); background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
-.secondary { color: var(--accent); background: transparent; border: 1px solid var(--line); }
+.secondary { color: var(--link); background: transparent; border: 1px solid var(--line); }
 .error { color: var(--error); font-size: 14px; margin: 6px 0 0; }
 .banner { background: var(--notice); border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; }
 .banner.bad { color: var(--error); background: transparent; border: 1px solid var(--error); }
 .trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 24px; }
-a { color: var(--accent); }
+a { color: var(--link); }
 `;
 
 function page(title: string, body: string): string {
@@ -59,7 +61,7 @@ function page(title: string, body: string): string {
 </head>
 <body>
 <main>
-<p class="brand">Nalam<span>Desk</span></p>
+<p class="brand"><img src="/assets/icon.png" alt="">NalamDesk</p>
 ${body}
 <footer>NalamDesk keeps each clinic's records in its own encrypted vault.</footer>
 </main>
