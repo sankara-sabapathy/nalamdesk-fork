@@ -5,8 +5,18 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FolderObjectStore, type ObjectStore } from './object-store';
 import { VaultStreamer, restoreVault, segmentKey } from './vault-stream';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const Database = require('better-sqlite3-multiple-ciphers');
+// CI builds the cipher for Electron's ABI, so under plain Node it may not load;
+// scripts/run-security-integration.js runs this file under Electron.
+const Database = (() => {
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const module = require('better-sqlite3-multiple-ciphers');
+        new module(':memory:').close();
+        return module;
+    } catch {
+        return null;
+    }
+})();
 const KEY = `x'${'ab'.repeat(32)}'`;
 
 function open(file: string) {
@@ -15,7 +25,7 @@ function open(file: string) {
     return db;
 }
 
-describe('VaultStreamer', () => {
+describe.skipIf(!Database)('VaultStreamer', () => {
     let dir: string;
     let store: FolderObjectStore;
     let dbPath: string;
