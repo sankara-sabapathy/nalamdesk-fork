@@ -28,7 +28,8 @@ const frontDoor = new FrontDoor({
         idleMinutes: Number(env['HOSTED_IDLE_MINUTES'] ?? 5),
         suspendedSeconds: Number(env['HOSTED_VM_SUSPENDED_SECONDS'] ?? 60),
         maxDurationSeconds: 8 * 60 * 60,
-        logs: env['HOSTED_LOGS'] === 'on'
+        logs: env['HOSTED_LOGS'] === 'on',
+        ...(env['HOSTED_OPERATOR_ROLE_ARN'] ? { operatorRoleArn: env['HOSTED_OPERATOR_ROLE_ARN'] } : {})
     }),
     handoverAfterMs: Number(env['HOSTED_HANDOVER_AFTER_MINUTES'] ?? 300) * 60_000,
     forceHandoverAfterMs: Number(env['HOSTED_FORCE_HANDOVER_AFTER_MINUTES'] ?? 360) * 60_000,

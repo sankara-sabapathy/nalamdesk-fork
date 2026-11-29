@@ -52,6 +52,20 @@ describe('HostedStack', () => {
         t.resourceCountIs('AWS::Lambda::MicrovmImage', 1);
     });
 
+    it('gives the operator console its own role with no access to clinic data, and tells VMs about it', () => {
+        const t = synth(false, { clinics: [{ id: 'demo-clinic', name: 'Demo Clinic' }] });
+        const roles = t.findResources('AWS::IAM::Role', { Properties: { RoleName: 'nd-hosted-test-operator' } });
+        const [roleId] = Object.keys(roles);
+        expect(roleId).toBeDefined();
+        const policies = Object.values(t.findResources('AWS::IAM::Policy'))
+            .filter((p: any) => JSON.stringify(p.Properties.Roles).includes(roleId!));
+        const actions = policies.flatMap((p: any) => p.Properties.PolicyDocument.Statement.flatMap((s: any) => [].concat(s.Action)));
+        expect(actions.sort()).toEqual(['cloudformation:DescribeStacks', 'dynamodb:GetItem', 'lambda:CreateMicrovmAuthToken', 'lambda:GetMicrovm']);
+        const json = JSON.stringify(t.toJSON());
+        expect(json).toContain('HOSTED_OPERATOR_ROLE_ARN');
+        t.hasOutput('OperatorRoleArn', {});
+    });
+
     it('refuses a bad clinic id', () => {
         expect(() => synth(false, { clinics: [{ id: 'Bad_Id', name: 'x' }] })).toThrow(/invalid/);
     });

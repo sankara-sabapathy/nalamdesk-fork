@@ -1,5 +1,6 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import type { DeviceKeyStore } from '../../main/services/DeviceKeyStore';
 import {
@@ -88,6 +89,20 @@ export interface CliDeviceAdmin {
     issueJoinCode(input: { deviceName?: string | null; ttlMs: number }): { code: string; expiresAt: number; deviceName: string | null; pin: string };
     listDevices(): CliJoinedDevice[];
     revokeDevice(id: string): boolean;
+}
+
+/**
+ * Who ran a console command, for the audit log: the OS account (and the
+ * account behind sudo) and the machine. Console commands need the server's
+ * key, so this names the person holding it.
+ */
+export function consoleActor(env: NodeJS.ProcessEnv, system: { user(): string; host(): string } = {
+    user: () => { try { return os.userInfo().username; } catch { return env['USER'] || env['USERNAME'] || 'unknown'; } },
+    host: () => os.hostname()
+}): string {
+    const user = system.user();
+    const sudo = env['SUDO_USER'] && env['SUDO_USER'] !== user ? `${env['SUDO_USER']} (sudo as ${user})` : user;
+    return `${sudo} on ${system.host()}`;
 }
 
 export const JOIN_CODE_DEFAULT_MINUTES = 15;
@@ -583,7 +598,7 @@ async function cmdBackup(args: ParsedArgs, config: ServerConfig, io: CliIO, deps
     const { vault, database, store } = await unlock(config, io, deps);
     try {
         const written = await deps.createBackups(vault, database, store, config).createBackupBundle(destination);
-        database.logAudit('BACKUP_LOCAL', 'system', null, null, `Created recoverable backup from the CLI: ${path.basename(written)}`);
+        database.logAudit('BACKUP_LOCAL', 'system', null, null, `Created recoverable backup from the CLI: ${path.basename(written)}, by ${consoleActor(io.env)}`);
         io.out(`Wrote ${written}.`);
         io.out('It opens with this vault\'s recovery code. Keep a copy off this machine.');
         return 0;
@@ -627,7 +642,7 @@ async function restoreUnderLock(bundle: string, config: ServerConfig, io: CliIO,
     const { vault, database, store } = await unlock(config, io, deps);
     try {
         const result = await deps.createBackups(vault, database, store, config).restoreLocalBackup(bundle, recoveryCode);
-        database.logAudit('BACKUP_RESTORE', 'system', null, null, `Restored ${path.basename(bundle)} from the CLI`);
+        database.logAudit('BACKUP_RESTORE', 'system', null, null, `Restored ${path.basename(bundle)} from the CLI, by ${consoleActor(io.env)}`);
         io.out(`Restored ${bundle}.`);
         if (result.preRestoreSnapshot) io.out(`The previous vault was saved to ${result.preRestoreSnapshot}.`);
         io.out(`The vault now opens with ${store.status().provider} and the backup's recovery code.`);
@@ -671,7 +686,7 @@ async function cmdKey(args: ParsedArgs, config: ServerConfig, io: CliIO, deps: C
             const provider = await newSlotProvider(args, io);
             const store = await buildKeyStore(provider, io, deps.keyExec, { create: true, passphraseEnv: 'NALAMDESK_NEW_PASSPHRASE' });
             const slot = vault.addKeySlot(store, label);
-            database.logAudit('KEY_SLOT_ADD', 'vault', null, null, `Added ${slot.provider} unlock method ${slot.id}`);
+            database.logAudit('KEY_SLOT_ADD', 'vault', null, null, `Added ${slot.provider} unlock method ${slot.id}, by ${consoleActor(io.env)}`);
             io.out(`Added ${slot.provider} slot ${slot.id}.`);
             return 0;
         }
@@ -679,7 +694,7 @@ async function cmdKey(args: ParsedArgs, config: ServerConfig, io: CliIO, deps: C
         if (!id) throw new Error('Name the slot to remove. See `nalamdesk-server key list`.');
         const removed = vault.listKeySlots().find((slot) => slot.id === id);
         vault.removeKeySlot(id);
-        database.logAudit('KEY_SLOT_REMOVE', 'vault', null, null, `Removed ${removed?.provider ?? 'unknown'} unlock method ${id}`);
+        database.logAudit('KEY_SLOT_REMOVE', 'vault', null, null, `Removed ${removed?.provider ?? 'unknown'} unlock method ${id}, by ${consoleActor(io.env)}`);
         io.out(`Removed slot ${id}.`);
         return 0;
     } finally {
@@ -705,7 +720,7 @@ async function cmdJoinCode(args: ParsedArgs, config: ServerConfig, io: CliIO, de
         const admin = deps.createDeviceAdmin(database, config, io.env);
         const issued = admin.issueJoinCode({ deviceName: name ?? null, ttlMs: minutes * 60_000 });
         const forWhom = issued.deviceName ? ` for "${issued.deviceName}"` : '';
-        database.logAudit('JOIN_CODE_ISSUE', 'join_codes', null, null, `Issued a join code${forWhom} from the server console`);
+        database.logAudit('JOIN_CODE_ISSUE', 'join_codes', null, null, `Issued a join code${forWhom} from the server console by ${consoleActor(io.env)}`);
         io.out(`Join code${forWhom}:`);
         io.out('');
         io.out(`  ${issued.code}`);
@@ -745,7 +760,7 @@ async function cmdDevices(args: ParsedArgs, config: ServerConfig, io: CliIO, dep
             io.err(device ? `Computer ${id} is already revoked.` : `No joined computer has the id ${id}.`);
             return 1;
         }
-        database.logAudit('DEVICE_REVOKE', 'joined_devices', null, null, `Revoked computer ${id} from the server console`);
+        database.logAudit('DEVICE_REVOKE', 'joined_devices', null, null, `Revoked computer ${id} from the server console by ${consoleActor(io.env)}`);
         io.out(`Revoked ${device ? `"${device.name}" ` : ''}${id}. Its sessions are signed out.`);
         return 0;
     } finally {

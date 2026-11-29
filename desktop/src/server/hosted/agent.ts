@@ -1,5 +1,6 @@
 import * as crypto from 'crypto';
 import * as http from 'http';
+import { ConsoleError, ConsoleVerifier, isOperatorRoleArn, type ConsoleCommand, type ConsoleOperator } from './console';
 import type { StreamPosition } from './vault-stream';
 
 /**
@@ -11,6 +12,8 @@ import type { StreamPosition } from './vault-stream';
  *   the save it made is in the bucket (`runtime.sync()`);
  * - takes `/_hosted/*` control calls from the front door (status, drain,
  *   promote, resume), authenticated with the secret from the run hook;
+ * - takes `/_hosted/console` commands from operators, authenticated with
+ *   their AWS identity (console.ts), not with the front door's secret;
  * - puts the clinic to sleep after `idleMs` with no user request.
  *
  * The MicroVM lifecycle hooks (`/aws/lambda-microvms/runtime/v1/*`) arrive on
@@ -36,6 +39,8 @@ export interface RunPayload {
      * `handoffParameter`. A bucket that holds a vault is always restored instead.
      */
     provision?: { clinicName: string; handoffParameter: string };
+    /** Sessions of this IAM role may run operator console commands (console.ts). */
+    operatorRoleArn?: string;
 }
 
 /** What the agent drives; main.ts builds it over the real vault and server. */
@@ -50,6 +55,8 @@ export interface HostedRuntime {
     stop(): Promise<void>;
     /** Starts the server again after stop() (an aborted handover). */
     start(): Promise<void>;
+    /** Runs a verified operator console command against the open vault. */
+    console(command: ConsoleCommand, operator: ConsoleOperator): Promise<unknown>;
 }
 
 export interface AgentOptions {
@@ -59,6 +66,8 @@ export interface AgentOptions {
     drainTimeoutMs?: number;
     now?: () => number;
     log?: (line: string) => void;
+    /** Reaches STS for console proofs; tests replace it. */
+    consoleFetch?: typeof fetch;
 }
 
 export const CONTROL_HEADER = 'x-nalamdesk-control';
@@ -84,6 +93,7 @@ export class HostedAgent {
     private readonly log: (line: string) => void;
     private idleTimer: NodeJS.Timeout | null = null;
     private transition: Promise<unknown> = Promise.resolve();
+    private consoleVerifier: ConsoleVerifier | null = null;
 
     constructor(private readonly options: AgentOptions) {
         this.idleMs = options.idleMs ?? 5 * 60_000;
@@ -130,6 +140,12 @@ export class HostedAgent {
         if (this.state !== 'waiting') return;
         this.payload = payload;
         if (payload.idleMinutes) this.idleMs = payload.idleMinutes * 60_000;
+        if (payload.operatorRoleArn) {
+            this.consoleVerifier = new ConsoleVerifier({
+                clinicId: payload.clinicId, region: payload.region, operatorRoleArn: payload.operatorRoleArn,
+                fetchImpl: this.options.consoleFetch, now: this.now
+            });
+        }
         this.runtime = this.options.createRuntime(payload, microvmId);
         this.state = 'booting';
         this.startedAt = this.now();
@@ -153,6 +169,10 @@ export class HostedAgent {
 
     readonly ingressHandler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
         const url = req.url ?? '/';
+        if (url.split('?')[0] === '/_hosted/console') {
+            void this.console(req, res);
+            return;
+        }
         if (url.startsWith('/_hosted/')) {
             void this.control(req, res, url.slice('/_hosted/'.length).split('?')[0]);
             return;
@@ -237,6 +257,36 @@ export class HostedAgent {
             }
         } catch (error: any) {
             return send(res, 409, { error: error?.message ?? String(error), ...this.status() });
+        }
+    }
+
+    // --- Operator console ----------------------------------------------------
+
+    private async console(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+        if (req.method !== 'POST' || !this.consoleVerifier) return send(res, 404, { error: 'NOT_FOUND' });
+        let envelope: unknown;
+        try {
+            envelope = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8'));
+        } catch {
+            return send(res, 400, { error: 'BAD_CONSOLE_REQUEST' });
+        }
+        try {
+            const { command, operator } = await this.consoleVerifier.verify(envelope);
+            if (this.state !== 'serving') return send(res, 409, { error: 'CLINIC_NOT_SERVING', state: this.state });
+            this.inFlight++;
+            try {
+                const result = await this.runtime!.console(command, operator);
+                // Confirmed only once the change and its audit entry are in the bucket.
+                await this.runtime!.sync();
+                this.log(`console ${command.command} by ${operator.session}`);
+                return send(res, 200, result);
+            } finally {
+                this.inFlight--;
+                if (this.inFlight === 0) for (const done of this.idleWaiters.splice(0)) done();
+            }
+        } catch (error: any) {
+            if (error instanceof ConsoleError) return send(res, error.status, { error: error.message });
+            return send(res, 500, { error: 'CONSOLE_FAILED', message: String(error?.message ?? error).slice(0, 200) });
         }
     }
 
@@ -367,7 +417,10 @@ export function parseRunPayload(value: any): RunPayload {
         ...(value?.provision && role === 'serve' ? { provision: {
             clinicName: provisionText(value.provision.clinicName, 'provision.clinicName', /^[^\x00-\x1f]{1,120}$/),
             handoffParameter: provisionText(value.provision.handoffParameter, 'provision.handoffParameter', /^\/[A-Za-z0-9/_.-]{1,500}$/)
-        } } : {})
+        } } : {}),
+        ...(value?.operatorRoleArn === undefined ? {} : {
+            operatorRoleArn: isOperatorRoleArn(value.operatorRoleArn) ? value.operatorRoleArn : (() => { throw new Error('operatorRoleArn is invalid.'); })()
+        })
     };
 }
 
@@ -402,13 +455,13 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
     res.end(text);
 }
 
-function readBody(req: http.IncomingMessage): Promise<Buffer> {
+function readBody(req: http.IncomingMessage, max = MAX_BODY): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
         let size = 0;
         req.on('data', (chunk: Buffer) => {
             size += chunk.length;
-            if (size > MAX_BODY) { req.destroy(); reject(new Error('BODY_TOO_LARGE')); return; }
+            if (size > max) { req.destroy(); reject(new Error('BODY_TOO_LARGE')); return; }
             chunks.push(chunk);
         });
         req.on('end', () => resolve(Buffer.concat(chunks)));

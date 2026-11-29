@@ -188,6 +188,26 @@ export function createRuntime(payload: RunPayload, runtimeDeps: RuntimeDeps): Ho
         },
         async start() {
             if (!running) await startServer();
+        },
+        async console(command, operator) {
+            if (!opened) throw new Error('VAULT_NOT_OPEN');
+            const admin = deps.createDeviceAdmin(opened.database, config, env);
+            const by = `from the hosted console by ${operator.session} (${operator.arn}), reason: ${operator.reason}`;
+            switch (command.command) {
+                case 'join-code': {
+                    const issued = admin.issueJoinCode({ deviceName: command.name ?? null, ttlMs: command.minutes * 60_000 });
+                    const forWhom = issued.deviceName ? ` for "${issued.deviceName}"` : '';
+                    opened.database.logAudit('JOIN_CODE_ISSUE', 'join_codes', null, null, `Issued a join code${forWhom} ${by}`);
+                    return { code: issued.code, expiresAt: new Date(issued.expiresAt).toISOString(), deviceName: issued.deviceName };
+                }
+                case 'devices-list':
+                    return { devices: admin.listDevices() };
+                case 'devices-revoke': {
+                    const revoked = admin.revokeDevice(command.deviceId);
+                    if (revoked) opened.database.logAudit('DEVICE_REVOKE', 'joined_devices', null, null, `Revoked computer ${command.deviceId} ${by}`);
+                    return { revoked };
+                }
+            }
         }
     };
 }

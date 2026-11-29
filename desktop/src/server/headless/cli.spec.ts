@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { DeviceKeyStore } from '../../main/services/DeviceKeyStore';
 import type { KeySlotSummary } from '../../main/services/SecurityService';
-import { handDataDirToServiceOwner, parseArgs, runCli, type CliDatabase, type CliDeps, type CliIO, type CliJoinedDevice, type CliVault } from './cli';
+import { consoleActor, handDataDirToServiceOwner, parseArgs, runCli, type CliDatabase, type CliDeps, type CliIO, type CliJoinedDevice, type CliVault } from './cli';
 
 /** A vault that records what the CLI asked of it; slots carry their store. */
 class FakeVault implements CliVault {
@@ -282,9 +282,9 @@ describe('nalamdesk-server CLI', () => {
         expect(await runCli(['key', 'remove', slotId], makeIo(env).io, deps)).toBe(0);
         expect(FakeVault.state.slots.map((slot) => slot.id)).not.toContain(slotId);
         expect(audits.slice(1)).toEqual([
-            `KEY_SLOT_ADD: Added passphrase unlock method ${slotId}`,
+            `KEY_SLOT_ADD: Added passphrase unlock method ${slotId}, by ${consoleActor(env)}`,
             expect.stringMatching(/^KEY_SLOT_ADD: Added key-file unlock method/),
-            `KEY_SLOT_REMOVE: Removed passphrase unlock method ${slotId}`
+            `KEY_SLOT_REMOVE: Removed passphrase unlock method ${slotId}, by ${consoleActor(env)}`
         ]);
     });
 
@@ -367,7 +367,7 @@ describe('nalamdesk-server CLI', () => {
         expect(out.join('\n')).toContain('  ND1-ABCD-EFGH');
         expect(out.join('\n')).toContain('until 2026-11-01T12:00:00.000Z');
         expect(out.at(-1)).toBe('It pins the self-signed certificate (SHA-256 abc).');
-        expect(audits.at(-1)).toBe('JOIN_CODE_ISSUE: Issued a join code for "Reception PC" from the server console');
+        expect(audits.at(-1)).toBe(`JOIN_CODE_ISSUE: Issued a join code for "Reception PC" from the server console by ${consoleActor(env)}`);
 
         const bad = makeIo(env);
         expect(await runCli(['join-code', '--minutes', '0'], bad.io, deps)).toBe(1);
@@ -389,7 +389,7 @@ describe('nalamdesk-server CLI', () => {
         const revoke = makeIo(env);
         expect(await runCli(['devices', 'revoke', 'dev_1'], revoke.io, deps)).toBe(0);
         expect(revoke.out.join()).toContain('Revoked "Reception PC" dev_1');
-        expect(audits.at(-1)).toBe('DEVICE_REVOKE: Revoked computer dev_1 from the server console');
+        expect(audits.at(-1)).toBe(`DEVICE_REVOKE: Revoked computer dev_1 from the server console by ${consoleActor(env)}`);
 
         const again = makeIo(env);
         expect(await runCli(['devices', 'revoke', 'dev_1'], again.io, deps)).toBe(1);
@@ -518,6 +518,15 @@ describe('nalamdesk-server CLI', () => {
         const empty = makeIo(env);
         expect(await runCli(['start'], empty.io, deps)).toBe(1);
         expect(empty.err.join()).toMatch(/already running/);
+    });
+});
+
+describe('consoleActor', () => {
+    it('names the OS account, the account behind sudo, and the machine', () => {
+        const system = { user: () => 'root', host: () => 'clinic-server' };
+        expect(consoleActor({}, system)).toBe('root on clinic-server');
+        expect(consoleActor({ SUDO_USER: 'asha' }, system)).toBe('asha (sudo as root) on clinic-server');
+        expect(consoleActor({ SUDO_USER: 'root' }, system)).toBe('root on clinic-server');
     });
 });
 

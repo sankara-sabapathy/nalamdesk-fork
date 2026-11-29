@@ -53,6 +53,8 @@ export const HOSTED_LIMITS = {
 
 export const clinicRolePrefix = (stage: string) => `nd-hosted-${stage}-clinic-`;
 export const clinicParameters = (stage: string, clinicId: string) => `/nalamdesk/hosted/${stage}/clinics/${clinicId}`;
+/** The operator console role's name for a stage; deliberately outside the clinic role prefix. */
+export const operatorRoleName = (stage: string) => `nd-hosted-${stage}-operator`;
 const CLINIC_ID = /^[a-z0-9][a-z0-9-]{1,40}$/;
 
 export class HostedStack extends cdk.Stack {
@@ -150,6 +152,20 @@ export class HostedStack extends cdk.Stack {
             resources: [`arn:${this.partition}:iam::${this.account}:role/${clinicRolePrefix(stage)}*`]
         }));
 
+        // The hosted form of shell access to a self-hosted server: sessions of this
+        // role may run the operator console's allow-listed commands on a clinic's
+        // VM (desktop/src/server/hosted/console.ts). The VM checks the caller with
+        // STS and names the session in the clinic's audit log.
+        const operator = new iam.Role(this, 'OperatorRole', {
+            roleName: operatorRoleName(stage),
+            assumedBy: new iam.AccountRootPrincipal(),
+            maxSessionDuration: cdk.Duration.hours(1),
+            description: 'Hosted NalamDesk operator console: issue join codes and manage joined computers. No access to patient data.'
+        });
+        directory.grant(operator, 'dynamodb:GetItem');
+        operator.addToPolicy(new iam.PolicyStatement({ actions: ['lambda:GetMicrovm', 'lambda:CreateMicrovmAuthToken'], resources: ['*'] }));
+        operator.addToPolicy(new iam.PolicyStatement({ actions: ['cloudformation:DescribeStacks'], resources: [this.stackId] }));
+
         let telemetryConfig: Record<string, unknown> | undefined;
         if (props.logs) {
             const logGroup = new logs.LogGroup(this, 'FrontDoorLogs', {
@@ -197,6 +213,7 @@ export class HostedStack extends cdk.Stack {
                     HOSTED_LOGS: props.logs ? 'on' : 'off',
                     HOSTED_IDLE_MINUTES: String(props.idleMinutes ?? 5),
                     ...(props.domain ? { HOSTED_DOMAIN: props.domain } : {}),
+                    HOSTED_OPERATOR_ROLE_ARN: operator.roleArn,
                     ...(props.handoverAfterMinutes ? {
                         HOSTED_HANDOVER_AFTER_MINUTES: String(props.handoverAfterMinutes),
                         HOSTED_FORCE_HANDOVER_AFTER_MINUTES: String(props.handoverAfterMinutes + 60)
@@ -223,6 +240,7 @@ export class HostedStack extends cdk.Stack {
         new cdk.CfnOutput(this, 'CodeBucketName', { value: codeBucket.bucketName });
         new cdk.CfnOutput(this, 'DirectoryTableName', { value: directory.tableName });
         new cdk.CfnOutput(this, 'SignupTableName', { value: signups.tableName });
+        new cdk.CfnOutput(this, 'OperatorRoleArn', { value: operator.roleArn });
         new cdk.CfnOutput(this, 'ImageArn', { value: image.attrImageArn });
         new cdk.CfnOutput(this, 'ImageVersion', { value: image.attrLatestActiveImageVersion });
 

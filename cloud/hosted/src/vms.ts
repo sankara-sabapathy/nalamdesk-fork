@@ -52,6 +52,8 @@ export interface MicrovmSettings {
     suspendedSeconds: number;
     maxDurationSeconds: number;
     logs: boolean;
+    /** Sessions of this role may run operator console commands on the clinic's VM. */
+    operatorRoleArn?: string;
 }
 
 const INGRESS = (region: string) => `arn:aws:lambda:${region}:aws:network-connector:aws-network-connector:HTTP_INGRESS`;
@@ -70,6 +72,7 @@ export class MicrovmControl implements VmControl {
         const payload = {
             clinicId: record.clinicId, region: this.settings.region, bucket: record.bucket, prefix: record.prefix,
             keyParameter: record.keyParameter, controlSecret: secret, role, idleMinutes: this.settings.idleMinutes,
+            ...(this.settings.operatorRoleArn ? { operatorRoleArn: this.settings.operatorRoleArn } : {}),
             // Only a never-started clinic's serving VM may make a vault, and only into an empty bucket.
             ...(role === 'serve' && record.provision ? { provision: record.provision } : {}),
             // Every VM resumes the same memory snapshot; this seeds its random numbers apart.

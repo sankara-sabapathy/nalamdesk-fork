@@ -127,6 +127,43 @@ npm run signups -- reject --stage sandbox --request <requestId>
 Approving adds the clinic to `clinics.json`. Commit and deploy, read the
 handoff parameter, and send the details to the contact.
 
+## Operator console
+
+On a self-hosted server, whoever runs the machine recovers a clinic with
+`nalamdesk-server join-code` and `devices`: holding the server's key already
+means holding the data, and the audit log names the OS account and machine
+that ran the command. A hosted clinic has no shell, and the people running
+the machine are us, so the same commands go through an operator console:
+
+```
+cd cloud/hosted
+npm run console -- --stage sandbox --clinic demo-clinic --reason "Ticket 42" join-code [--name "Front desk"] [--minutes 60]
+npm run console -- --stage sandbox --clinic demo-clinic --reason "Ticket 42" devices list
+npm run console -- --stage sandbox --clinic demo-clinic --reason "Ticket 42" devices revoke <id>
+```
+
+- **Who may.** Sessions of the stage's `nd-hosted-<stage>-operator` role.
+  Anyone in the account allowed to assume it can; the CLI assumes it in a
+  session named after you. The role can read the clinic directory, find a
+  clinic's VM and reach it. It has no S3 or Parameter Store access, so it
+  can't read a vault, a key or a handoff.
+- **How the VM knows.** The command carries a signed
+  `sts:GetCallerIdentity` request, as in HashiCorp Vault's AWS IAM auth. The
+  VM sends it to STS, which checks the signature and returns the caller's
+  ARN. The VM accepts only sessions of the operator role it was started
+  with. The signature covers the clinic and a hash of the command, and the
+  command carries a nonce and a time, so a proof runs one command on one
+  clinic, once, within five minutes. The front door's own secret is never
+  used.
+- **What it can do.** Issue a join code, list joined computers and revoke
+  one. Nothing that reads patient data exists in the console.
+- **Record.** Every command goes in the clinic's own audit log with the
+  session, the ARN and the reason, and is in the bucket before the CLI gets
+  its answer. CloudTrail also records the AssumeRole and auth-token calls.
+
+A sleeping clinic is woken first. Check who is asking before you send a
+join code, and send it only to the clinic's registered contact.
+
 ## Cost shape
 
 Nothing runs while every clinic is asleep except S3 storage. A running

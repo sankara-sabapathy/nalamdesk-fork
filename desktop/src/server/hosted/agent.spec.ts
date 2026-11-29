@@ -28,7 +28,8 @@ describe('HostedAgent', () => {
             return { generation: 'g1', offset };
         },
         stop: async () => { calls.push('stop'); },
-        start: async () => { calls.push('start'); }
+        start: async () => { calls.push('start'); },
+        console: async () => { calls.push('console'); return {}; }
     });
 
     beforeEach(async () => {
