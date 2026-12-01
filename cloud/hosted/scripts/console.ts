@@ -114,6 +114,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-    console.error(error?.message ?? error);
+    console.error(error?.message ?? error, error?.cause ? `(${error.cause.code ?? error.cause.message ?? error.cause})` : '');
     process.exit(1);
 });
