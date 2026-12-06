@@ -1,0 +1,120 @@
+# Hosted NalamDesk (container per clinic on EC2)
+
+Clinics can use NalamDesk in a browser with nothing to install. Each clinic
+runs the same `nalamdesk-server` Docker image clinics self-host, in its own
+container, on a small arm64 EC2 server in Mumbai (ap-south-1). Code:
+[`cloud/clinics`](../../cloud/clinics).
+
+```
+browser ─ https://<clinic>.clinics[-sandbox].<zone> ─► Caddy (TLS, Let's Encrypt)
+                                                          │ one Docker network per clinic
+                                                          ▼
+                                           nd-<clinic>: nalamdesk-server (NALAMDESK_TLS=proxy)
+                                                          │
+             data EBS volume /srv/nalamdesk/clinics/<clinic>  (daily snapshots, 7 kept)
+             vault key: Parameter Store SecureString → tmpfs at start, never on disk
+             backups: the server's daily .ndbackup → S3 every hour
+```
+
+It replaced a Lambda MicroVM per clinic, which needed a custom WAL-streaming
+agent, a front door and handovers to survive VMs that stop.
+
+## What runs where
+
+| Piece | Where |
+| --- | --- |
+| Clinic server | Container `nd-<clinic>`, restarted by `nalamdesk-clinic@<clinic>.service`. No published port; only Caddy shares its network. Memory capped (`CLINIC_MEMORY`, 512 MB by default). |
+| HTTPS | Caddy container `nd-caddy`, one site per clinic, certificates from Let's Encrypt. |
+| Clinic data | `/srv/nalamdesk/clinics/<clinic>` on its own encrypted gp3 volume. Data Lifecycle Manager snapshots it daily at 02:00 IST and keeps 7. Deleting the stack leaves a final snapshot. |
+| Vault key | `/nalamdesk/<stage>/clinics/<clinic>/vault-key` (SecureString). The unit copies it to `/run/nalamdesk/<clinic>/vault.key` (tmpfs, mode 0400) before each start. The host may add a key but never overwrite or delete one. |
+| Off-site backups | The server writes an encrypted `.ndbackup` every day; `nalamdesk-offsite.timer` copies new ones hourly to `s3://<bucket>/clinics/<clinic>/`, kept 35 days. A backup opens only with the clinic's recovery code. |
+| Host scripts | `cloud/clinics/host`, put in `s3://<bucket>/host/` by each deploy. The user data never changes, so a deploy never restarts the server. |
+| Operator access | Session Manager only. No SSH key, no port 22. Containers cannot reach the instance metadata service, so they cannot use the host's role. |
+
+## Cost
+
+On a t4g.micro (1 GB, swap file added), with the Elastic IP, a 16 GB root and
+20 GB data volume, snapshots and S3: about $10 a month, enough for 2 or 3 small
+clinics. Change the instance type in place (a stop and start) as clinics grow:
+t4g.small holds about 5 or 6 and t4g.medium about 12 to 15, assuming
+200 to 250 MB per idle clinic, which still needs measuring. Past that, add a
+host (below) rather than a bigger one.
+
+## Deploy
+
+Needs `cloud/core` deployed (it owns the DNS zone) and an AWS session in the
+account. Deploys are by hand; there is no workflow.
+
+```
+cd cloud/clinics && npm ci
+npx cdk deploy -c zoneName=<zone> [-c stage=production] [-c instanceType=t4g.small] \
+    [-c serverVersion=v0.0.20] [-c acmeEmail=ops@<zone>]
+```
+
+The first boot installs Docker and Caddy, formats and mounts the data volume,
+and starts Caddy. `*.clinics-sandbox.<zone>` (`*.clinics.<zone>` in
+production) points at the host's Elastic IP. After a later deploy that changes
+the host scripts or `serverVersion`, apply it:
+
+```
+npm run clinic -- update-host --stage sandbox
+```
+
+That restarts each clinic for a few seconds, so run it outside clinic hours.
+
+## Clinics
+
+```
+npm run clinic -- add --stage sandbox --clinic sunrise --name "Sunrise Clinic"
+npm run clinic -- handoff --stage sandbox --clinic sunrise            # print the sign-in details
+npm run clinic -- handoff --stage sandbox --clinic sunrise --delete   # once sent
+npm run clinic -- list --stage sandbox
+```
+
+`add` creates the vault with a random admin password, stores the key, starts
+the clinic, adds its Caddy site and issues a first join code (24 hours). The
+admin password, recovery code and join code go to
+`/nalamdesk/<stage>/clinics/<clinic>/handoff`, never to command output. Send
+them to the clinic's registered contact only, then delete the parameter. The
+clinic is at `https://<clinic>.clinics-sandbox.<zone>`.
+
+Support, the hosted form of `nalamdesk-server join-code` and `devices`:
+
+```
+npm run clinic -- join-code --stage sandbox --clinic sunrise --reason "Ticket 42" [--computer "Front desk"] [--minutes 60]
+npm run clinic -- devices   --stage sandbox --clinic sunrise --reason "Ticket 42" list | revoke <id>
+```
+
+Each command runs through Session Manager. CloudTrail records who sent it and
+the reason (the command comment); the clinic's audit log records the command.
+Nothing here reads patient data. Command output, including a join code, stays
+in Session Manager's command history, so keep join codes short-lived.
+
+## More clinics: more hosts
+
+A host is a cell of clinics. For another one:
+
+```
+npx cdk deploy -c zoneName=<zone> -c host=b
+npm run clinic -- add --stage sandbox --host b --clinic lotus --name "Lotus Clinic"
+```
+
+Host `b` is a separate stack (`NalamdeskClinics-sandbox-b`) with its own
+volume, bucket and IP. `add --host b` writes `lotus.clinics-sandbox.<zone>`
+pointing at it, which wins over the first host's wildcard. Pass `--host b` to
+every command for its clinics. Clinic links never change when hosts are added.
+
+To move a clinic: stop it on the old host, copy its data folder (or restore its
+latest `.ndbackup` with `nalamdesk-server restore`), start it on the new host
+with the same key, and point its DNS record at the new host.
+
+## Recovery
+
+- **A clinic container crashes:** systemd restarts it within 5 seconds.
+- **The server dies:** deploy again (or replace the instance); the data volume
+  is kept. If the volume is lost, create one from the latest snapshot.
+- **A clinic needs an older copy:** restore its `.ndbackup` from S3 with
+  `nalamdesk-server restore` and the clinic's recovery code.
+
+Logs: `journalctl -u nalamdesk-clinic@<clinic>` and `docker logs nd-caddy`
+through a Session Manager shell. Nothing is sent to CloudWatch.

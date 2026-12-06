@@ -1,0 +1,162 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+// Runs host/nalamdesk-host against stand-ins for docker, aws and systemctl,
+// which log their arguments, so the script's own logic is what is tested.
+const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'host', 'nalamdesk-host');
+
+const STUBS: Record<string, string> = {
+    docker: `#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+case "$1" in
+  run)
+    for arg in "$@"; do
+      case "$arg" in *:/run/nalamdesk) dir=\${arg%%:*}; head -c 32 /dev/urandom > "$dir/vault.key" ;; esac
+    done
+    echo "  Recovery code:  ABCD-EFGH" ;;
+  inspect)
+    case "$*" in *Health*) echo healthy ;; *Running*) echo true ;; esac ;;
+  network)
+    [ "$2" = inspect ] && [ ! -f "$STUB_DIR/net-$3" ] && exit 1
+    [ "$2" = create ] && touch "$STUB_DIR/net-$3"
+    exit 0 ;;
+  exec)
+    case "$*" in *join-code*) echo "Join code: JOIN-1234" ;; esac ;;
+esac
+`,
+    aws: `#!/usr/bin/env bash
+echo "aws $*" >> "$STUB_LOG"
+if [ "$1 $2" = "ssm get-parameter" ]; then
+  name=$4; [ -f "$STUB_DIR/param\${name//\\//_}" ] || exit 254
+  cat "$STUB_DIR/param\${name//\\//_}"; exit 0
+fi
+if [ "$1 $2" = "ssm put-parameter" ]; then
+  name=$4; file=$8; file=\${file#file://}
+  [ -f "$STUB_DIR/param\${name//\\//_}" ] && exit 254
+  cp "$file" "$STUB_DIR/param\${name//\\//_}"; exit 0
+fi
+exit 0
+`,
+    systemctl: `#!/usr/bin/env bash
+echo "systemctl $*" >> "$STUB_LOG"
+[ "$1" = is-active ] && echo active
+exit 0
+`,
+    chown: '#!/usr/bin/env bash\nexit 0\n'
+};
+
+let dir: string;
+let env: NodeJS.ProcessEnv;
+
+function run(...args: string[]) {
+    return spawnSync('bash', [SCRIPT, ...args], { env, encoding: 'utf8' });
+}
+const log = () => fs.readFileSync(path.join(dir, 'log'), 'utf8');
+const param = (name: string) => path.join(dir, 'stubs', `param${name.replace(/\//g, '_')}`);
+
+beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nd-host-'));
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(dir, 'stubs'));
+    for (const [name, body] of Object.entries(STUBS)) fs.writeFileSync(path.join(bin, name), body, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'log'), '');
+    fs.writeFileSync(path.join(dir, 'host.env'), [
+        'STAGE=sandbox', 'CLINIC_DOMAIN=clinics-sandbox.example.in', 'BACKUP_BUCKET=backups',
+        'SERVER_IMAGE=ghcr.io/nalamdesk/nalamdesk-server:latest', `DATA_ROOT=${dir}/srv`, `RUN_ROOT=${dir}/run`,
+        `CADDY_DIR=${dir}/caddy`, ''
+    ].join('\n'));
+    env = { PATH: `${bin}:${process.env.PATH}`, NALAMDESK_HOST_CONFIG: path.join(dir, 'host.env'), STUB_LOG: path.join(dir, 'log'), STUB_DIR: path.join(dir, 'stubs') };
+});
+
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+describe('nalamdesk-host', () => {
+    it('adds a clinic: vault key to Parameter Store, Caddy site, service, handoff', () => {
+        const result = run('add', 'sunrise', 'Sunrise Clinic');
+        expect(result.stderr).toBe('');
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain('https://sunrise.clinics-sandbox.example.in');
+        expect(result.stdout).not.toContain('ABCD-EFGH');
+
+        // The key went to Parameter Store without overwrite, and is the file init wrote.
+        expect(log()).toMatch(/ssm put-parameter --name \/nalamdesk\/sandbox\/clinics\/sunrise\/vault-key --type SecureString .* --no-overwrite/);
+        const stored = Buffer.from(fs.readFileSync(param('/nalamdesk/sandbox/clinics/sunrise/vault-key'), 'utf8'), 'base64');
+        expect(stored).toEqual(fs.readFileSync(path.join(dir, 'run', 'sunrise', 'vault.key')));
+        // Never on the data disk.
+        expect(fs.readdirSync(path.join(dir, 'srv', 'clinics', 'sunrise'))).toEqual(['clinic.env']);
+
+        expect(log()).toMatch(/docker run --rm --network none .* init --clinic-name Sunrise Clinic/);
+        expect(fs.readFileSync(path.join(dir, 'caddy', 'Caddyfile'), 'utf8')).toContain('sunrise.clinics-sandbox.example.in {\n\treverse_proxy nd-sunrise:3000\n}');
+        expect(log()).toContain('systemctl enable --now nalamdesk-clinic@sunrise.service');
+        expect(log()).toContain('docker network connect nd-sunrise nd-caddy');
+        expect(log()).toContain('docker exec nd-caddy caddy reload');
+
+        const handoff = fs.readFileSync(param('/nalamdesk/sandbox/clinics/sunrise/handoff'), 'utf8');
+        expect(handoff).toContain('Admin password: ');
+        expect(handoff).toContain('Recovery code:  ABCD-EFGH');
+        expect(handoff).toContain('Join code: JOIN-1234');
+        // The temporary secrets are gone.
+        expect(fs.existsSync(path.join(dir, 'run', 'sunrise-init'))).toBe(false);
+    });
+
+    it('never makes a second vault for a clinic that already has a key', () => {
+        fs.writeFileSync(param('/nalamdesk/sandbox/clinics/sunrise/vault-key'), 'a2V5');
+        const result = run('add', 'sunrise', 'Sunrise Clinic');
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain('already exists in Parameter Store');
+        expect(log()).not.toContain('docker run');
+    });
+
+    it('refuses ids that are not safe names', () => {
+        for (const id of ['Sunrise', 'a', '-x', 'a/b', 'a b']) {
+            const result = run('add', id, 'Name');
+            expect(result.status, id).not.toBe(0);
+            expect(result.stderr).toContain('clinic ids are');
+        }
+    });
+
+    it('prepares a clinic by putting its key on tmpfs, readable by the server user only', () => {
+        run('add', 'sunrise', 'Sunrise Clinic');
+        fs.rmSync(path.join(dir, 'run', 'sunrise'), { recursive: true });
+        expect(run('prepare', 'sunrise').status).toBe(0);
+        const key = path.join(dir, 'run', 'sunrise', 'vault.key');
+        expect(fs.statSync(key).mode & 0o777).toBe(0o400);
+        expect(fs.statSync(key).size).toBe(32);
+    });
+
+    it('runs join codes and device commands only for clinics on this host', () => {
+        expect(run('join-code', 'ghost').stderr).toContain("no clinic 'ghost'");
+        run('add', 'sunrise', 'Sunrise Clinic');
+        expect(run('join-code', 'sunrise', '--name', 'Front desk').stdout).toContain('JOIN-1234');
+        expect(log()).toContain('docker exec nd-sunrise nalamdesk-server join-code --name Front desk');
+        run('devices', 'sunrise', 'revoke', 'd1');
+        expect(log()).toContain('docker exec nd-sunrise nalamdesk-server devices revoke d1');
+        expect(run('devices', 'sunrise', 'delete-all').status).not.toBe(0);
+    });
+
+    it('copies only backup files off the host, one prefix per clinic', () => {
+        run('add', 'sunrise', 'Sunrise Clinic');
+        fs.mkdirSync(path.join(dir, 'srv', 'clinics', 'sunrise', 'backups'));
+        expect(run('offsite').status).toBe(0);
+        expect(log()).toContain(`aws s3 sync ${dir}/srv/clinics/sunrise/backups/ s3://backups/clinics/sunrise/ --exclude * --include *.ndbackup --only-show-errors`);
+    });
+
+    it('lists clinics with their links', () => {
+        run('add', 'sunrise', 'Sunrise Clinic');
+        expect(run('list').stdout).toBe('sunrise\thttps://sunrise.clinics-sandbox.example.in\tactive\n');
+    });
+
+    it('passes shellcheck', () => {
+        let available = true;
+        try { execFileSync('shellcheck', ['--version']); } catch { available = false; }
+        if (!available) return;
+        const hostDir = path.dirname(SCRIPT);
+        const result = spawnSync('shellcheck', [SCRIPT, path.join(hostDir, 'install.sh')], { encoding: 'utf8' });
+        expect(result.stdout).toBe('');
+    });
+});

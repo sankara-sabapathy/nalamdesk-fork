@@ -1,0 +1,213 @@
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CfnOutput, Duration, RemovalPolicy, Size, Stack, Tags, type StackProps } from 'aws-cdk-lib';
+import * as dlm from 'aws-cdk-lib/aws-dlm';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import { ARecord, HostedZone, RecordTarget } from 'aws-cdk-lib/aws-route53';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import { BucketDeployment, Source } from 'aws-cdk-lib/aws-s3-deployment';
+import { StringParameter } from 'aws-cdk-lib/aws-ssm';
+import type { Construct } from 'constructs';
+import { clinicDomain, clinicParameters, coreParam, type Stage } from './contract.js';
+
+/**
+ * Hosted NalamDesk (docs/architecture/clinic-hosting.md): one small arm64
+ * EC2 server in ap-south-1 running a nalamdesk-server container per clinic
+ * behind Caddy. Clinic data sits on its own EBS volume with daily snapshots;
+ * vault keys sit in Parameter Store; backups are copied to S3 hourly.
+ *
+ * Cheap by construction: no NAT, no load balancer, no customer-managed KMS
+ * key. One host is a cell of clinics; add another host (`-c host=b`) for more.
+ */
+export interface ClinicsStackProps extends StackProps {
+    stage: Stage;
+    zoneName: string;
+    /** A second host in the same stage gets its own name; the first is "a". */
+    host?: string;
+    instanceType?: string;
+    dataVolumeGiB?: number;
+    /** ghcr.io/nalamdesk/nalamdesk-server tag. */
+    serverVersion?: string;
+    /** Memory cap per clinic container, in Docker's format. */
+    clinicMemory?: string;
+    /** Defaults to <region>a. */
+    availabilityZone?: string;
+    /** Let's Encrypt account email (optional). */
+    acmeEmail?: string;
+    /** Pin an AMI; defaults to the latest Amazon Linux 2023 arm64, looked up once and kept in cdk.context.json. */
+    machineImage?: ec2.IMachineImage;
+}
+
+const HOST_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'host');
+const HOST_ID = /^[a-z][a-z0-9]{0,9}$/;
+
+export class ClinicsStack extends Stack {
+    private readonly zone: string;
+
+    constructor(scope: Construct, id: string, props: ClinicsStackProps) {
+        super(scope, id, props);
+        this.zone = props.availabilityZone ?? `${this.region}a`;
+        const { stage } = props;
+        const host = props.host ?? 'a';
+        if (!HOST_ID.test(host)) throw new Error(`host must be lowercase letters and digits, starting with a letter: "${host}"`);
+        const domain = clinicDomain(stage, props.zoneName);
+        const keep = RemovalPolicy.RETAIN;
+
+        // One public subnet, no NAT gateway.
+        const vpc = new ec2.Vpc(this, 'Vpc', {
+            availabilityZones: [this.zone],
+            natGateways: 0,
+            subnetConfiguration: [{ name: 'public', subnetType: ec2.SubnetType.PUBLIC, cidrMask: 24 }]
+        });
+        const az = vpc.publicSubnets[0]!.availabilityZone;
+
+        const securityGroup = new ec2.SecurityGroup(this, 'Web', {
+            vpc,
+            description: 'HTTPS for clinics (80 only for certificates and redirects). No SSH: operators use Session Manager.',
+            allowAllOutbound: true
+        });
+        securityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443), 'HTTPS');
+        securityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), 'ACME and redirect to HTTPS');
+
+        // Hourly copies of each clinic's encrypted .ndbackup files, plus the host scripts under host/.
+        const bucket = new s3.Bucket(this, 'Backups', {
+            encryption: s3.BucketEncryption.S3_MANAGED,
+            blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+            enforceSSL: true,
+            versioned: true,
+            removalPolicy: keep,
+            lifecycleRules: [
+                { prefix: 'clinics/', expiration: Duration.days(35), noncurrentVersionExpiration: Duration.days(7) },
+                { prefix: 'host/', noncurrentVersionExpiration: Duration.days(7) }
+            ]
+        });
+
+        const dataVolume = new ec2.Volume(this, 'Data', {
+            availabilityZone: az,
+            size: Size.gibibytes(props.dataVolumeGiB ?? 20),
+            volumeType: ec2.EbsDeviceVolumeType.GP3,
+            encrypted: true,
+            removalPolicy: RemovalPolicy.SNAPSHOT
+        });
+        const snapshotTag = `nalamdesk-clinics-${stage}-${host}`;
+        Tags.of(dataVolume).add('nalamdesk:snapshot', snapshotTag);
+
+        const role = new iam.Role(this, 'HostRole', {
+            assumedBy: new iam.ServicePrincipal('ec2.amazonaws.com'),
+            description: 'NalamDesk clinic host: Session Manager, clinic vault keys and backups',
+            managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('AmazonSSMManagedInstanceCore')]
+        });
+        const params = `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter${clinicParameters(stage)}/*`;
+        // Put without overwrite is enforced by the host script; the role never deletes.
+        role.addToPolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter', 'ssm:PutParameter'], resources: [params] }));
+        role.addToPolicy(new iam.PolicyStatement({
+            actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey'],
+            resources: ['*'],
+            conditions: { StringEquals: { 'kms:ViaService': `ssm.${this.region}.amazonaws.com` } }
+        }));
+        bucket.grantPut(role, 'clinics/*');
+        bucket.grantRead(role, 'host/*');
+        role.addToPolicy(new iam.PolicyStatement({ actions: ['s3:ListBucket'], resources: [bucket.bucketArn] }));
+
+        const serverImage = `ghcr.io/nalamdesk/nalamdesk-server:${props.serverVersion ?? 'latest'}`;
+        const hostEnv = [
+            `STAGE=${stage}`,
+            `HOST_NAME=${host}`,
+            `CLINIC_DOMAIN=${domain}`,
+            `BACKUP_BUCKET=${bucket.bucketName}`,
+            `DATA_VOLUME_ID=${dataVolume.volumeId}`,
+            `SERVER_IMAGE=${serverImage}`,
+            'CADDY_IMAGE=caddy:2',
+            'DATA_ROOT=/srv/nalamdesk',
+            `CLINIC_MEMORY=${props.clinicMemory ?? '512m'}`,
+            `ACME_EMAIL=${props.acmeEmail ?? ''}`,
+            `AWS_DEFAULT_REGION=${this.region}`,
+            ''
+        ].join('\n');
+        // At a fixed prefix, so the user data (and so the instance) never changes when the scripts do.
+        const hostFiles = new BucketDeployment(this, 'HostFiles', {
+            sources: [Source.asset(HOST_DIR), Source.data('host.env', hostEnv)],
+            destinationBucket: bucket,
+            destinationKeyPrefix: 'host/',
+            retainOnDelete: true
+        });
+
+        const userData = ec2.UserData.forLinux();
+        userData.addCommands(
+            'set -euo pipefail',
+            'mkdir -p /tmp/nalamdesk-host',
+            `aws s3 cp --recursive --region ${this.region} s3://${bucket.bucketName}/host/ /tmp/nalamdesk-host/`,
+            'bash /tmp/nalamdesk-host/install.sh'
+        );
+
+        const instance = new ec2.Instance(this, 'Host', {
+            vpc,
+            vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+            availabilityZone: az,
+            instanceType: new ec2.InstanceType(props.instanceType ?? 't4g.micro'),
+            machineImage: props.machineImage ?? ec2.MachineImage.latestAmazonLinux2023({ cpuType: ec2.AmazonLinuxCpuType.ARM_64, cachedInContext: true }),
+            securityGroup,
+            role,
+            userData,
+            userDataCausesReplacement: false,
+            requireImdsv2: true,
+            blockDevices: [{ deviceName: '/dev/xvda', volume: ec2.BlockDeviceVolume.ebs(16, { volumeType: ec2.EbsDeviceVolumeType.GP3, encrypted: true }) }]
+        });
+        instance.node.addDependency(hostFiles);
+        new ec2.CfnVolumeAttachment(this, 'DataAttachment', {
+            instanceId: instance.instanceId,
+            volumeId: dataVolume.volumeId,
+            device: '/dev/sdf'
+        });
+
+        const address = new ec2.CfnEIP(this, 'Address', { domain: 'vpc' });
+        new ec2.CfnEIPAssociation(this, 'AddressAssociation', { allocationId: address.attrAllocationId, instanceId: instance.instanceId });
+
+        // Daily snapshots of the data volume, kept 7 days.
+        const dlmRole = new iam.Role(this, 'SnapshotRole', {
+            assumedBy: new iam.ServicePrincipal('dlm.amazonaws.com'),
+            managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSDataLifecycleManagerServiceRole')]
+        });
+        new dlm.CfnLifecyclePolicy(this, 'Snapshots', {
+            description: `NalamDesk clinic data ${stage} ${host} daily kept 7 days`,
+            state: 'ENABLED',
+            executionRoleArn: dlmRole.roleArn,
+            policyDetails: {
+                resourceTypes: ['VOLUME'],
+                targetTags: [{ key: 'nalamdesk:snapshot', value: snapshotTag }],
+                schedules: [{
+                    name: 'daily',
+                    createRule: { interval: 24, intervalUnit: 'HOURS', times: ['20:30'] },
+                    retainRule: { count: 7 },
+                    copyTags: true
+                }]
+            }
+        });
+
+        // *.<domain> points at the first host. Clinics on any other host get their
+        // own record from `npm run clinic -- add`, which wins over the wildcard.
+        if (host === 'a') {
+            const zone = HostedZone.fromHostedZoneAttributes(this, 'Zone', {
+                hostedZoneId: StringParameter.valueForStringParameter(this, coreParam(stage, 'hosted-zone-id')),
+                zoneName: props.zoneName
+            });
+            new ARecord(this, 'ClinicsA', {
+                zone,
+                recordName: `*.${domain}`,
+                target: RecordTarget.fromIpAddresses(address.attrPublicIp),
+                ttl: Duration.minutes(5)
+            });
+        }
+
+        new CfnOutput(this, 'InstanceId', { value: instance.instanceId });
+        new CfnOutput(this, 'PublicIp', { value: address.attrPublicIp });
+        new CfnOutput(this, 'ClinicDomain', { value: domain, description: 'A clinic is https://<clinic>.<this>' });
+        new CfnOutput(this, 'BackupBucket', { value: bucket.bucketName });
+    }
+
+    /** The one zone this host uses, so synth needs no AWS lookup. */
+    override get availabilityZones(): string[] {
+        return [this.zone ?? `${this.region}a`];
+    }
+}

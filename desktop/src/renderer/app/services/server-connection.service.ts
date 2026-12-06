@@ -11,14 +11,12 @@ import {
 } from '../../../shared/server-client';
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from '../../../shared/protocol';
 import {
-    browserDeviceKey,
+    BROWSER_DEVICE_KEY,
     clientBridge,
     createBridgeTransport,
     createFetchTransport,
-    hostedClinic,
     readBrowserDevice,
     type BrowserDevice,
-    type HostedClinic,
     type NalamdeskClientBridge
 } from './server-transport';
 
@@ -86,9 +84,6 @@ export class ServerConnectionService {
         return this.client.hello();
     }
 
-    /** The hosted clinic this page belongs to; null on a self-hosted server and in the app. */
-    readonly hostedClinic: HostedClinic | null = this.bridge ? null : hostedClinic();
-
     browserDevice(): BrowserDevice | null {
         return this.bridge ? null : readBrowserDevice();
     }
@@ -110,13 +105,13 @@ export class ServerConnectionService {
             return { ok: false, error: response.status === 429 ? 'TOO_MANY_ATTEMPTS' : (body?.error ?? 'JOIN_FAILED') };
         }
         const device: BrowserDevice = { deviceId: body.deviceId, deviceName: body.deviceName, deviceToken: body.deviceToken };
-        localStorage.setItem(browserDeviceKey(), JSON.stringify(device));
+        localStorage.setItem(BROWSER_DEVICE_KEY, JSON.stringify(device));
         return { ok: true, device };
     }
 
     /** Forgets this browser's credential, after the server revoked it. */
     forgetBrowserDevice(): void {
-        localStorage.removeItem(browserDeviceKey());
+        localStorage.removeItem(BROWSER_DEVICE_KEY);
     }
 
     async login(username: string, password: string): Promise<LoginResult> {
