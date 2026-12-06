@@ -912,6 +912,17 @@ handleGuardedDb('db:getPracticeReport', (_, input) => {
     if (user.role !== 'admin') throw new Error('Forbidden');
     return invokeDbMethod(databaseService, 'getPracticeReport', [input], user.id);
 });
+// Follow-ups: Cedar decides (granted to desk and clinical roles in v59).
+handleGuardedDb('db:getFollowUps', (_, input) => {
+    const user = sessionService.getUser();
+    if (!user) throw new Error('Unauthorized');
+    return invokeDbMethod(databaseService, 'getFollowUps', [input], user.id);
+});
+handleGuardedDb('db:closeFollowUp', (_, input) => {
+    const user = sessionService.getUser();
+    if (!user) throw new Error('Unauthorized');
+    return invokeDbMethod(databaseService, 'closeFollowUp', [input], user.id);
+});
 handleGuardedDb('db:getPatientById', (_, id) => {
     const user = sessionService.getUser();
     if (!user) throw new Error('Unauthorized');

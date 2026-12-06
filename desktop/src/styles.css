@@ -13253,6 +13253,10 @@ html:has(.drawer-toggle:checked) {
   width: 8rem;
 }
 
+.w-36 {
+  width: 9rem;
+}
+
 .w-4 {
   width: 1rem;
 }
@@ -13333,12 +13337,20 @@ html:has(.drawer-toggle:checked) {
   min-width: 140px;
 }
 
+.min-w-\[14rem\] {
+  min-width: 14rem;
+}
+
 .min-w-\[180px\] {
   min-width: 180px;
 }
 
 .min-w-\[70px\] {
   min-width: 70px;
+}
+
+.min-w-\[9rem\] {
+  min-width: 9rem;
 }
 
 .max-w-2xl {
