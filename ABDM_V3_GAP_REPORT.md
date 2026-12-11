@@ -36,6 +36,39 @@ Still open: live sandbox verification of every path (#152), the ABHA card
 `X-Token` header and image body, and the legacy HIP callback paths in
 section 2.
 
+## Live sandbox findings (2026-12-11, #152)
+
+First run against the real sandbox with the vendor Client ID, from ap-south-1
+(ABDM's CloudFront refuses non-Indian IPs with a 403). What changed as a result:
+
+- **Session:** `POST /api/hiecm/gateway/v3/sessions` works (`expiresIn` 1200).
+- **Callback keys:** `GET /api/hiecm/gateway/v3/certs` answers 401 without a
+  gateway bearer token. The relay now fetches the JWKS with its session token.
+- **ABHA key:** `/v3/profile/public/certificate` returns bare base64 SPKI with
+  `encryptionAlgorithm: RSA/ECB/OAEPWithSHA-1AndMGF1Padding`; the desktop now
+  wraps it in PEM.
+- **Enrolment:** `request/otp` takes `{txnId:"", scope:["abha-enrol"],
+  loginHint:"aadhaar", loginId:<enc>, otpSystem:"aadhaar"}`; `enrol/byAadhaar`
+  takes `authData.otp {txnId, otpValue:<enc>, mobile}` plus
+  `consent {code:"abha-enrollment", version:"1.4"}`.
+- **Login:** profile login is ABHA-number only, with scope
+  `["abha-login","mobile-verify"]`. An ABHA address logs in through
+  `/v3/phr/web/login/abha/{request/otp,verify}` with scope
+  `["abha-address-login","mobile-verify"]` and `loginHint:"abha-address"`.
+  Verify answers **200 with `authResult:"failed"`** for a bad or expired code.
+- **Lookup:** `profile/account/verify` needs a patient X-token, so the address
+  lookup uses `/v3/phr/web/login/abha/search`; "User not found" means no such address.
+- **Search:** `profile/account/abha/search` takes `{scope:["search-abha"], mobile:<enc>}`
+  and answers `[{txnId, ABHA:[...]}]`.
+- **Suggestion:** needs the `Transaction_Id` header.
+- **Bridge:** `PATCH /gateway/v3/bridge/url` answers `ABDM-1001 No data found`
+  until a sandbox HFR facility is linked to the Client ID through
+  `POST https://apihspsbx.abdm.gov.in/v4/int/v1/bridges/MutipleHRPAddUpdateServices`.
+  Needed for M2/M3 callbacks, not for M1.
+
+Still unverified live: the OTP-completing calls (need a real phone), profile,
+QR and card (need the patient X-token from a login).
+
 ## 0. Summary of top defects
 
 1. **ABHA card fetch path is unconfirmed.** `AbdmAbhaService` uses

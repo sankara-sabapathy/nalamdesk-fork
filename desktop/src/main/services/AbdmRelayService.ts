@@ -92,7 +92,8 @@ export class AbdmRelayService {
         }
         if (response.status < 200 || response.status >= 300) {
             const code = typeof response.body?.error === 'string' ? ` (${response.body.error})` : '';
-            throw new Error(`ABDM request rejected (HTTP ${response.status}${code}).`);
+            const detail = abdmErrorDetail(response.body);
+            throw new Error(`ABDM request rejected (HTTP ${response.status}${code}).${detail ? ` ${detail}` : ''}`);
         }
         return response.body;
     }
@@ -129,6 +130,23 @@ export class AbdmRelayService {
             Buffer.from(String(payload), 'utf8')
         ).toString('base64');
     }
+}
+
+/**
+ * ABDM's own words for a refusal, in the shapes the sandbox answers with:
+ * `{ error: { code, message } }`, `{ code, message }`, or a map of field
+ * names to problems. Bounded, since it is shown to the desk.
+ */
+export function abdmErrorDetail(body: any): string {
+    if (!body || typeof body !== 'object') return '';
+    const nested = body.error && typeof body.error === 'object' ? body.error : null;
+    const message = String(nested?.message ?? body.message ?? '').trim();
+    const code = String(nested?.code ?? body.code ?? '').replace(/[:\s]+$/, '').trim();
+    if (message) return `${message}${code ? ` [${code}]` : ''}`.slice(0, 300);
+    const fields = Object.entries(body)
+        .filter(([key, value]) => key !== 'timestamp' && key !== 'error' && typeof value === 'string')
+        .map(([key, value]) => `${key}: ${value}`);
+    return fields.join('; ').slice(0, 300);
 }
 
 /** The ABDM settings the desk sees: registry identity, the relay connection, and no secrets. */
