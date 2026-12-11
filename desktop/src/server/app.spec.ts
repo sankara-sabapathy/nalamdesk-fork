@@ -286,7 +286,7 @@ describe('HTTP /api/ipc ABDM flows for LAN clients', () => {
     });
 
     it('shares the desktop relay connection with LAN browsers', async () => {
-        const send = vi.fn(async () => ({ status: 200, body: { exists: true, name: 'Real Patient' } }));
+        const send = vi.fn(async () => ({ status: 200, body: { abhaAddress: 'real@abdm', fullName: 'Real Patient' } }));
         const relay = new AbdmRelayService({ getSettings: () => ({}), relay: () => send, pairedHfrId: () => 'IN2710000123' });
         const paired = new ApiServer(db, os.tmpdir(), undefined, {
             relay, abha: new AbdmAbhaService({ relay }), hiu: new HiuService({ relay })
@@ -304,7 +304,7 @@ describe('HTTP /api/ipc ABDM flows for LAN clients', () => {
                 payload: [{ abhaAddress: 'real@abdm' }]
             });
             expect(lookup.json()).toEqual({ exists: true, name: 'Real Patient', mock: false });
-            expect(send).toHaveBeenCalledWith('POST', '/abdm/abha/v3/profile/account/verify', { abhaAddress: 'real@abdm' });
+            expect(send).toHaveBeenCalledWith('POST', '/abdm/abha/v3/phr/web/login/abha/search', { abhaAddress: 'real@abdm' });
         } finally {
             await paired.close();
         }

@@ -83,6 +83,9 @@ type OtpMode = 'enroll' | 'login';
             <label class="block text-sm font-medium text-gray-700 mb-1">Aadhaar number</label>
             <input [(ngModel)]="identifier" placeholder="12-digit Aadhaar number"
                 inputmode="numeric" class="w-full border p-2 rounded text-sm outline-none focus:ring-2 focus:ring-blue-500 font-mono">
+            <label class="block text-sm font-medium text-gray-700 mb-1 mt-3">Mobile number for ABHA messages</label>
+            <input [(ngModel)]="mobile" placeholder="10-digit mobile number" maxlength="14"
+                inputmode="numeric" class="w-full border p-2 rounded text-sm outline-none focus:ring-2 focus:ring-blue-500 font-mono">
             <div class="mt-3 flex gap-2">
               <button (click)="requestOtp()" [disabled]="busy || !identifier.trim()" class="btn btn-primary btn-sm flex-1">
                 {{ busy ? 'Sending...' : 'Send Code' }}
@@ -145,6 +148,7 @@ export class AbhaModalComponent {
     foundName = '';
     lookupMiss = false;
     identifier = '';
+    mobile = '';
     txnId = '';
     otp = '';
     otpMode: OtpMode = 'enroll';
@@ -194,7 +198,8 @@ export class AbhaModalComponent {
         try {
             const result = await this.dataService.invoke<any>('abdmAbhaRequestOtp', {
                 via: 'aadhaar',
-                identifier: this.identifier.trim()
+                identifier: this.identifier.trim(),
+                ...(this.mobile.trim() ? { mobile: this.mobile.trim() } : {})
             });
             this.txnId = result?.txnId || '';
             this.otp = '';

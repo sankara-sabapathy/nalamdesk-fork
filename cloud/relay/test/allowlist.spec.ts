@@ -12,7 +12,9 @@ describe('resolveRoute', () => {
         ['POST', '/abdm/abha/v3/profile/login/verify', 'abha', '/v3/profile/login/verify'],
         ['POST', '/abdm/abha/v3/profile/login/verify/user', 'abha', '/v3/profile/login/verify/user'],
         ['POST', '/abdm/abha/v3/profile/login/search', 'abha', '/v3/profile/login/search'],
-        ['POST', '/abdm/abha/v3/profile/account/verify', 'abha', '/v3/profile/account/verify'],
+        ['POST', '/abdm/abha/v3/phr/web/login/abha/request/otp', 'abha', '/v3/phr/web/login/abha/request/otp'],
+        ['POST', '/abdm/abha/v3/phr/web/login/abha/verify', 'abha', '/v3/phr/web/login/abha/verify'],
+        ['POST', '/abdm/abha/v3/phr/web/login/abha/search', 'abha', '/v3/phr/web/login/abha/search'],
         ['POST', '/abdm/abha/v3/profile/account/request/otp', 'abha', '/v3/profile/account/request/otp'],
         ['POST', '/abdm/abha/v3/profile/account/abha/search', 'abha', '/v3/profile/account/abha/search'],
         ['GET', '/abdm/abha/v3/profile/account', 'abha', '/v3/profile/account'],
@@ -46,6 +48,9 @@ describe('resolveRoute', () => {
         ['POST', '/abdm/abha/v3/enrollment/enrol/byAbdm'],
         ['POST', '/abdm/abha/v3/profile/account/getAbhaCard'],
         ['GET', '/abdm/gateway/gateway/v3/bridge/getServices'],
+        // Needs a patient X-token the desk never holds; lookups use the PHR search.
+        ['POST', '/abdm/abha/v3/profile/account/verify'],
+        ['POST', '/abdm/abha/v3/phr/web/login/abha/verify/user'],
         // No desktop sender yet, so no permission (AGENTS.md: zero dead rules).
         ['POST', '/abdm/abha/v3/enrollment/enrol/byDocument'],
         ['POST', '/abdm/gateway/hip/v3/link/patient/links/sms/notify2'],

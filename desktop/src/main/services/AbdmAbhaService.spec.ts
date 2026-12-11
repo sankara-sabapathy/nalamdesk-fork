@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
-import { AbdmAbhaService } from './AbdmAbhaService';
+import { AbdmAbhaService, formatAbhaNumber, toPublicKeyPem } from './AbdmAbhaService';
 
 function mockRelay() {
     return { isMockMode: () => true, send: vi.fn() };
@@ -17,9 +17,12 @@ const decrypt = (value: string) => crypto.privateDecrypt(
     Buffer.from(value, 'base64')
 ).toString('utf8');
 
+// The sandbox sends the key as bare base64 SPKI, without PEM armour.
+const BARE_KEY = ABHA_PUBLIC_KEY.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+
 /** A paired relay: the certificate route answers with the ABHA key, others from `answers` by path. */
-function liveRelay(answers: Record<string, unknown> = {}, cert: unknown = { publicKey: ABHA_PUBLIC_KEY }) {
-    const send = vi.fn(async (_upstream: string, _method: string, path: string, _body?: unknown) =>
+function liveRelay(answers: Record<string, unknown> = {}, cert: unknown = { publicKey: BARE_KEY, encryptionAlgorithm: 'RSA/ECB/OAEPWithSHA-1AndMGF1Padding' }) {
+    const send = vi.fn(async (_upstream: string, _method: string, path: string, _body?: unknown, _headers?: Record<string, string>) =>
         (path === '/v3/profile/public/certificate' ? cert : answers[path] ?? {}));
     return { isMockMode: vi.fn(() => false), send };
 }
@@ -99,43 +102,74 @@ describe('AbdmAbhaService (mock gateway)', () => {
 });
 
 describe('AbdmAbhaService (through the relay)', () => {
-    it('sends enrollment through v3 request/otp then byAadhaar, RSA-encrypting the identifier', async () => {
+    it('sends enrollment in the v3 envelope the sandbox accepts, RSA-encrypting the Aadhaar number and OTP', async () => {
         const relay = liveRelay({
-            '/v3/enrollment/request/otp': { txnId: 'live-txn-1' },
-            '/v3/enrollment/enrol/byAadhaar': { abhaAddress: 'real@abdm', name: 'Real Patient' }
+            '/v3/enrollment/request/otp': { txnId: 'live-txn-1', message: 'OTP sent' },
+            '/v3/enrollment/enrol/byAadhaar': {
+                txnId: 'live-txn-1', isNew: true,
+                ABHAProfile: { ABHANumber: '91-1234-5678-9012', phrAddress: ['real@sbx'], firstName: 'Real', middleName: '', lastName: 'Patient' }
+            }
         });
         const svc = new AbdmAbhaService({ relay });
 
-        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '1234 5678 9012' });
+        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '1234 5678 9012', mobile: '+91 98765 43210' });
         expect(started).toEqual({ txnId: 'live-txn-1', mock: false });
         const [upstream, method, path, body] = relay.send.mock.calls[1]!;
         expect([upstream, method, path]).toEqual(['abha', 'POST', '/v3/enrollment/request/otp']);
-        expect(decrypt((body as any).aadhaar)).toBe('123456789012');
+        expect(body).toMatchObject({ txnId: '', scope: ['abha-enrol'], loginHint: 'aadhaar', otpSystem: 'aadhaar' });
+        expect(decrypt((body as any).loginId)).toBe('123456789012');
         expect(relay.send.mock.calls[0]!.slice(0, 3)).toEqual(['abha', 'GET', '/v3/profile/public/certificate']);
 
-        expect(await svc.confirmEnrollmentOtp('live-txn-1', '482916')).toEqual({ abhaAddress: 'real@abdm', name: 'Real Patient', mock: false });
-        const [, confirmMethod, confirmPath] = relay.send.mock.calls[2]!;
+        expect(await svc.confirmEnrollmentOtp('live-txn-1', '482916')).toEqual({ abhaAddress: 'real@sbx', name: 'Real Patient', mock: false });
+        const [, confirmMethod, confirmPath, confirmBody] = relay.send.mock.calls[2]! as any[];
         expect([confirmMethod, confirmPath]).toEqual(['POST', '/v3/enrollment/enrol/byAadhaar']);
+        expect(confirmBody.consent).toEqual({ code: 'abha-enrollment', version: '1.4' });
+        expect(confirmBody.authData.authMethods).toEqual(['otp']);
+        expect(confirmBody.authData.otp).toMatchObject({ txnId: 'live-txn-1', mobile: '9876543210' });
+        expect(decrypt(confirmBody.authData.otp.otpValue)).toBe('482916');
     });
 
-    it('verifies mobile updates through v3 auth/byAbdm', async () => {
-        const relay = liveRelay({ '/v3/enrollment/auth/byAbdm': { abhaAddress: 'real@abdm', name: 'Real Patient' } });
+    it('refuses a malformed enrolment mobile before calling ABDM', async () => {
+        const relay = liveRelay();
+        const svc = new AbdmAbhaService({ relay });
+        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '12345' })).rejects.toThrow('10 digits');
+        expect(relay.send).not.toHaveBeenCalled();
+    });
+
+    it('verifies mobile updates through v3 auth/byAbdm with mobile-verify scope', async () => {
+        const relay = liveRelay({ '/v3/enrollment/auth/byAbdm': { authResult: 'success', ABHAProfile: { phrAddress: ['real@sbx'], name: 'Real Patient' } } });
         const svc = new AbdmAbhaService({ relay });
         expect(await svc.confirmEnrollmentOtp({ via: 'byAbdm', txnId: 'live-txn-2', otp: '482916' }))
-            .toEqual({ abhaAddress: 'real@abdm', name: 'Real Patient', mock: false });
-        expect(relay.send.mock.calls[0]!.slice(1, 3)).toEqual(['POST', '/v3/enrollment/auth/byAbdm']);
+            .toEqual({ abhaAddress: 'real@sbx', name: 'Real Patient', mock: false });
+        const [, method, path, body] = relay.send.mock.calls[1]! as any[];
+        expect([method, path]).toEqual(['POST', '/v3/enrollment/auth/byAbdm']);
+        expect(body.scope).toEqual(['abha-enrol', 'mobile-verify']);
     });
 
-    it('suggests and registers ABHA addresses through strict v3 routes', async () => {
+    it('suggests addresses with the Transaction_Id header and registers one as preferred', async () => {
         const relay = liveRelay({
-            '/v3/enrollment/enrol/suggestion': { abhaAddresses: ['real@abdm'] },
-            '/v3/enrollment/enrol/abha-address': { success: true }
+            '/v3/enrollment/enrol/suggestion': { abhaAddressList: [], abhaAddresses: ['real.1990'] },
+            '/v3/enrollment/enrol/abha-address': { txnId: 'txn-1' }
         });
         const svc = new AbdmAbhaService({ relay });
-        expect(await svc.suggestAbhaAddresses()).toMatchObject({ suggestions: ['real@abdm'], mock: false });
-        expect(relay.send.mock.calls[0]!.slice(1, 3)).toEqual(['GET', '/v3/enrollment/enrol/suggestion']);
-        expect(await svc.setEnrolAbhaAddress('txn-1', 'real@abdm')).toEqual({ mock: false });
-        expect(relay.send.mock.calls[1]!.slice(1, 3)).toEqual(['POST', '/v3/enrollment/enrol/abha-address']);
+        await expect(svc.suggestAbhaAddresses('')).rejects.toThrow('transaction is missing');
+        expect(await svc.suggestAbhaAddresses('txn-1')).toMatchObject({ suggestions: ['real.1990'], mock: false });
+        expect(relay.send.mock.calls[0]).toEqual(['abha', 'GET', '/v3/enrollment/enrol/suggestion', undefined, { 'Transaction_Id': 'txn-1' }]);
+        expect(await svc.setEnrolAbhaAddress('txn-1', 'real.1990')).toEqual({ mock: false });
+        expect(relay.send.mock.calls[1]!.slice(1, 4)).toEqual(['POST', '/v3/enrollment/enrol/abha-address', { txnId: 'txn-1', abhaAddress: 'real.1990', preferred: 1 }]);
+    });
+
+    it('searches ABHA records by an encrypted mobile and flattens the live answer', async () => {
+        const relay = liveRelay({
+            '/v3/profile/account/abha/search': [{ txnId: 's-1', ABHA: [{ index: 1, ABHANumber: 'xx-xxxx-xxxx-0679', name: 'A', authMethods: ['MOBILE_OTP'] }] }]
+        });
+        const svc = new AbdmAbhaService({ relay });
+        await expect(svc.searchAbha({ mobile: '123' })).rejects.toThrow('10 digits');
+        const { results } = await svc.searchAbha({ mobile: '98765 43210' });
+        expect(results).toEqual([{ index: 1, ABHANumber: 'xx-xxxx-xxxx-0679', name: 'A', authMethods: ['MOBILE_OTP'], txnId: 's-1' }]);
+        const body = relay.send.mock.calls[1]![3] as any;
+        expect(body.scope).toEqual(['search-abha']);
+        expect(decrypt(body.mobile)).toBe('9876543210');
     });
 
     it('reads profile, QR, search and secondary-user routes through strict v3', async () => {
@@ -148,21 +182,48 @@ describe('AbdmAbhaService (through the relay)', () => {
         expect((await svc.getQrCode()).qrCode).toBe('qr-payload');
     });
 
-    it('runs profile login with an encrypted login ID and OTP', async () => {
+    it('logs in by ABHA address through the PHR routes with an encrypted login ID and OTP', async () => {
         const relay = liveRelay({
-            '/v3/profile/login/request/otp': { txnId: 'live-txn-9' },
-            '/v3/profile/login/verify': { ABHAProfile: { preferredAbhaAddress: 'real@abdm', firstName: 'Real', lastName: 'Patient' } }
+            '/v3/phr/web/login/abha/request/otp': { txnId: 'live-txn-9', message: 'OTP sent' },
+            '/v3/phr/web/login/abha/verify': { authResult: 'success', users: [{ abhaAddress: 'real@sbx', fullName: 'Real Patient' }] }
         });
         const svc = new AbdmAbhaService({ relay });
 
-        expect(await svc.requestLoginOtp('real@abdm')).toEqual({ txnId: 'live-txn-9', mock: false });
+        expect(await svc.requestLoginOtp('real@sbx')).toEqual({ txnId: 'live-txn-9', mock: false });
         const login = relay.send.mock.calls[1]![3] as any;
-        expect(login).toMatchObject({ scope: ['abha-login'], loginHint: 'abha-number', otpSystem: 'abdm' });
-        expect(decrypt(login.loginId)).toBe('real@abdm');
+        expect(relay.send.mock.calls[1]![2]).toBe('/v3/phr/web/login/abha/request/otp');
+        expect(login).toMatchObject({ scope: ['abha-address-login', 'mobile-verify'], loginHint: 'abha-address', otpSystem: 'abdm' });
+        expect(decrypt(login.loginId)).toBe('real@sbx');
 
         const verified = await svc.verifyLoginOtp('live-txn-9', '482916');
-        expect(verified).toEqual({ abhaAddress: 'real@abdm', name: 'Real Patient', mock: false });
-        expect(decrypt((relay.send.mock.calls[2]![3] as any).authData.otp.otpValue)).toBe('482916');
+        expect(verified).toEqual({ abhaAddress: 'real@sbx', name: 'Real Patient', mock: false });
+        const [, , verifyPath, verifyBody] = relay.send.mock.calls[2]! as any[];
+        expect(verifyPath).toBe('/v3/phr/web/login/abha/verify');
+        expect(verifyBody.scope).toEqual(['abha-address-login', 'mobile-verify']);
+        expect(decrypt(verifyBody.authData.otp.otpValue)).toBe('482916');
+    });
+
+    it('logs in by ABHA number through the profile routes', async () => {
+        const relay = liveRelay({
+            '/v3/profile/login/request/otp': { txnId: 'live-txn-10' },
+            '/v3/profile/login/verify': { authResult: 'success', accounts: [{ ABHANumber: '91-1234-5678-9012', preferredAbhaAddress: 'real@sbx', name: 'Real Patient' }] }
+        });
+        const svc = new AbdmAbhaService({ relay });
+        await svc.requestLoginOtp('91 1234 5678 9012');
+        const login = relay.send.mock.calls[1]![3] as any;
+        expect(relay.send.mock.calls[1]![2]).toBe('/v3/profile/login/request/otp');
+        expect(login).toMatchObject({ scope: ['abha-login', 'mobile-verify'], loginHint: 'abha-number', otpSystem: 'abdm' });
+        expect(decrypt(login.loginId)).toBe('91-1234-5678-9012');
+        expect(await svc.verifyLoginOtp('live-txn-10', '482916')).toEqual({ abhaAddress: 'real@sbx', name: 'Real Patient', mock: false });
+        expect(relay.send.mock.calls[2]![2]).toBe('/v3/profile/login/verify');
+    });
+
+    it('turns a 200 with authResult "failed" into the gateway\'s message', async () => {
+        const relay = liveRelay({
+            '/v3/profile/login/verify': { txnId: 't', authResult: 'failed', message: 'OTP expired, please try again', accounts: [] }
+        });
+        const svc = new AbdmAbhaService({ relay });
+        await expect(svc.verifyLoginOtp('t', '482916')).rejects.toThrow('OTP expired, please try again');
     });
 
     it('reads a login answer that lists addresses instead of a preferred one', async () => {
@@ -177,13 +238,13 @@ describe('AbdmAbhaService (through the relay)', () => {
 
     it('looks up an address and fetches the card through the relay', async () => {
         const relay = liveRelay({
-            '/v3/profile/account/verify': { exists: false },
+            '/v3/phr/web/login/abha/search': { exists: false },
             '/v3/profile/account/abha-card': { name: 'Real', gender: 'M', dob: '1990-01-01', image: 'AAAA', mimeType: 'image/png' }
         });
         const svc = new AbdmAbhaService({ relay });
 
         expect(await svc.lookupAddress('real@abdm')).toEqual({ exists: false, name: '', mock: false });
-        expect(relay.send).toHaveBeenLastCalledWith('abha', 'POST', '/v3/profile/account/verify', { abhaAddress: 'real@abdm' });
+        expect(relay.send).toHaveBeenLastCalledWith('abha', 'POST', '/v3/phr/web/login/abha/search', { abhaAddress: 'real@abdm' });
 
         expect(await svc.getCard('real@abdm')).toEqual({
             abhaAddress: 'real@abdm', name: 'Real', gender: 'M', dateOfBirth: '1990-01-01', imageBase64: 'AAAA', mimeType: 'image/png', mock: false
@@ -227,9 +288,34 @@ describe('AbdmAbhaService (through the relay)', () => {
         expect(relay.isMockMode).toHaveBeenCalledTimes(1);
     });
 
+    it('reads a PHR search hit, and treats "User not found" as a missing address', async () => {
+        const hit = new AbdmAbhaService({ relay: liveRelay({ '/v3/phr/web/login/abha/search': { abhaAddress: 'real@sbx', fullName: 'Real Patient', authMethods: ['MOBILE_OTP'] } }) });
+        expect(await hit.lookupAddress('real@sbx')).toEqual({ exists: true, name: 'Real Patient', mock: false });
+
+        const relay = { isMockMode: () => false, send: vi.fn(async () => { throw new Error('ABDM request rejected (HTTP 400). User not found [ABDM-9999]'); }) };
+        expect(await new AbdmAbhaService({ relay }).lookupAddress('nobody@sbx')).toEqual({ exists: false, name: '', mock: false });
+    });
+
     it('passes relay errors through to the desk', async () => {
         const relay = { isMockMode: () => false, send: vi.fn(async () => { throw new Error('ABDM request rejected (HTTP 403 (path_not_allowed)).'); }) };
         const svc = new AbdmAbhaService({ relay });
         await expect(svc.lookupAddress('real@abdm')).rejects.toThrow('HTTP 403');
+    });
+});
+
+describe('ABHA helpers', () => {
+    it('armours a bare base64 key, keeps PEM as is, and refuses junk', () => {
+        const pem = toPublicKeyPem(BARE_KEY)!;
+        expect(pem.startsWith('-----BEGIN PUBLIC KEY-----\n')).toBe(true);
+        expect(crypto.createPublicKey(pem).asymmetricKeyType).toBe('rsa');
+        expect(toPublicKeyPem(ABHA_PUBLIC_KEY)).toBe(ABHA_PUBLIC_KEY.trim());
+        expect(toPublicKeyPem('nope')).toBeNull();
+    });
+
+    it('formats 14-digit ABHA numbers and leaves addresses alone', () => {
+        expect(formatAbhaNumber('91123456789012')).toBe('91-1234-5678-9012');
+        expect(formatAbhaNumber('91-1234-5678-9012')).toBe('91-1234-5678-9012');
+        expect(formatAbhaNumber('real@sbx')).toBeNull();
+        expect(formatAbhaNumber('9112345678901')).toBeNull();
     });
 });

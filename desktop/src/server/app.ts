@@ -258,7 +258,7 @@ export class ApiServer {
             case 'abdmAbhaLookup':
                 return abha.lookupAddress(payload['abhaAddress']);
             case 'abdmAbhaRequestOtp':
-                return abha.requestEnrollmentOtp({ via: payload['via'], identifier: payload['identifier'] });
+                return abha.requestEnrollmentOtp({ via: payload['via'], identifier: payload['identifier'], mobile: payload['mobile'] });
             case 'abdmAbhaConfirmOtp':
                 return abha.confirmEnrollmentOtp(payload['txnId'], payload['otp']);
             case 'abdmAbhaRequestLoginOtp':

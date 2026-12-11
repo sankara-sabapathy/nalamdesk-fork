@@ -9,6 +9,8 @@ export interface AbdmAbhaDeps {
 export interface AbdmOtpRequest {
     via: 'aadhaar' | 'mobile';
     identifier: string;
+    /** Mobile number for ABHA messages; ABDM asks for it when the enrolment is confirmed. */
+    mobile?: string;
 }
 
 export interface AbdmEnrolConfirm {
@@ -41,7 +43,11 @@ const PATHS = {
     loginVerify: '/v3/profile/login/verify',
     loginVerifyUser: '/v3/profile/login/verify/user',
     loginSearch: '/v3/profile/login/search',
-    verifyAbha: '/v3/profile/account/verify',
+    // Login and lookup by ABHA address live under the PHR routes; the
+    // profile login takes an ABHA number only (confirmed live, #152).
+    phrLoginRequestOtp: '/v3/phr/web/login/abha/request/otp',
+    phrLoginVerify: '/v3/phr/web/login/abha/verify',
+    phrSearch: '/v3/phr/web/login/abha/search',
     profileAccount: '/v3/profile/account',
     profileQrCode: '/v3/profile/account/qrCode',
     abhaCard: '/v3/profile/account/abha-card',
@@ -68,6 +74,42 @@ function firstArray(json: any, keys: readonly string[]): any[] {
     return Array.isArray(json) ? json : [];
 }
 
+// ABDM v3 request vocabulary, as the sandbox accepts it (#152).
+const ENROL_CONSENT = { code: 'abha-enrollment', version: '1.4' };
+const ABHA_NUMBER = /^\d{14}$/;
+
+/** `91-1234-5678-9012` for 14 digits typed with or without dashes or spaces, else null. */
+export function formatAbhaNumber(value: string): string | null {
+    const digits = String(value || '').replace(/[\s-]/g, '');
+    if (!ABHA_NUMBER.test(digits)) return null;
+    return `${digits.slice(0, 2)}-${digits.slice(2, 6)}-${digits.slice(6, 10)}-${digits.slice(10)}`;
+}
+
+/** ABDM sends the ABHA key as bare base64 SPKI; Node wants PEM. */
+export function toPublicKeyPem(raw: string): string | null {
+    const value = String(raw || '').trim();
+    if (value.includes('BEGIN PUBLIC KEY')) return value;
+    const body = value.replace(/\s+/g, '');
+    if (body.length < 200 || !/^[A-Za-z0-9+/]+=*$/.test(body)) return null;
+    return `-----BEGIN PUBLIC KEY-----\n${body.match(/.{1,64}/g)!.join('\n')}\n-----END PUBLIC KEY-----\n`;
+}
+
+function fullName(person: any): string {
+    return String(
+        person?.name || person?.fullName
+        || [person?.firstName, person?.middleName, person?.lastName].filter(Boolean).join(' ')
+        || ''
+    ).replace(/\s+/g, ' ').trim();
+}
+
+/** Login verify answers 200 with authResult "failed" for a wrong or expired code. */
+function assertAuthSucceeded(json: any): void {
+    const result = String(json?.authResult || '').toLowerCase();
+    if (result && result !== 'success') {
+        throw new Error(String(json?.message || '').trim() || 'ABDM did not accept the code. Please retry.');
+    }
+}
+
 const MOCK_OTP_HINT = 'Mock gateway: any 6-digit code is accepted.';
 
 /**
@@ -81,6 +123,10 @@ export class AbdmAbhaService {
     // Mock-mode login transactions, keyed so verification links back to the
     // address the code was requested for (the mock responder is stateless).
     private mockLoginTxns = new Map<string, string>();
+    // Which login route issued a live transaction, so verification goes to
+    // the matching verify route; and the mobile an enrolment was started with.
+    private loginRoutes = new Map<string, 'profile' | 'phr'>();
+    private enrolMobiles = new Map<string, string>();
 
     constructor(private readonly deps: AbdmAbhaDeps = {}) { }
 
@@ -103,13 +149,22 @@ export class AbdmAbhaService {
         path: string,
         body: unknown,
         method: 'GET' | 'POST' = 'POST',
-        snapshot: Snapshot = this.resolveSnapshot()
+        snapshot: Snapshot = this.resolveSnapshot(),
+        headers?: Record<string, string>
     ): Promise<{ json: any; mock: boolean }> {
         if (snapshot.mock || !this.deps.relay) {
             return { json: this.mockRespond(path, body), mock: true };
         }
-        const json = await this.deps.relay.send(UPSTREAM, method, path, method === 'GET' ? undefined : body || {});
+        const payload = method === 'GET' ? undefined : body || {};
+        const json = headers
+            ? await this.deps.relay.send(UPSTREAM, method, path, payload, headers)
+            : await this.deps.relay.send(UPSTREAM, method, path, payload);
         return { json, mock: false };
+    }
+
+    // RSA-encrypts a value on live calls; mock traffic stays plaintext.
+    private async sealed(value: string, snapshot: Snapshot): Promise<string> {
+        return snapshot.mock ? value : AbdmRelayService.encryptWithPublicKey(value, await this.getGatewayPublicKey(snapshot));
     }
 
     // Fetches (and caches) the ABHA public key used to encrypt enrollment
@@ -120,8 +175,8 @@ export class AbdmAbhaService {
             return cached.pem;
         }
         const { json } = await this.authorized(PATHS.authCert, null, 'GET', snapshot);
-        const pem = String(json?.publicKey || json?.public_key || json?.cert || '').trim();
-        if (!pem.includes('BEGIN PUBLIC KEY')) {
+        const pem = toPublicKeyPem(String(json?.publicKey || json?.public_key || json?.cert || ''));
+        if (!pem) {
             throw new Error('ABDM gateway did not return a usable public key.');
         }
         this.certCache = { pem, fetchedAt: this.nowMs() };
@@ -142,16 +197,23 @@ export class AbdmAbhaService {
         if (identifier.length !== 12) {
             throw new Error('Aadhaar number must be 12 digits.');
         }
-        const path = PATHS.enrolRequestOtp;
+        const mobile = String(request?.mobile || '').replace(/\D/g, '').slice(-10);
+        if (request?.mobile && mobile.length !== 10) {
+            throw new Error('Mobile number must be 10 digits.');
+        }
         // Live identifiers travel RSA-encrypted; mock traffic stays plaintext.
         // The session is resolved once so the decision and the request agree.
         const snapshot = this.resolveSnapshot();
-        const value = snapshot.mock
-            ? identifier
-            : AbdmRelayService.encryptWithPublicKey(identifier, await this.getGatewayPublicKey(snapshot));
-        const { json, mock } = await this.authorized(path, { aadhaar: value }, 'POST', snapshot);
+        const { json, mock } = await this.authorized(PATHS.enrolRequestOtp, {
+            txnId: '',
+            scope: ['abha-enrol'],
+            loginHint: 'aadhaar',
+            loginId: await this.sealed(identifier, snapshot),
+            otpSystem: 'aadhaar'
+        }, 'POST', snapshot);
         const txnId = String(json?.txnId || json?.txn_id || '');
         if (!txnId) throw new Error('ABDM enrollment did not return a transaction.');
+        if (mobile) this.enrolMobiles.set(txnId, mobile);
         return mock ? { txnId, mock, hint: MOCK_OTP_HINT } : { txnId, mock };
     }
 
@@ -167,33 +229,55 @@ export class AbdmAbhaService {
         if (!txnId) throw new Error('Enrollment transaction is missing. Request a new code.');
         const code = String(input?.otp || '').replace(/\D/g, '');
         if (code.length !== 6) throw new Error('The 6-digit code is required.');
+        const snapshot = this.resolveSnapshot();
+        const otpValue = await this.sealed(code, snapshot);
+        const mobile = this.enrolMobiles.get(txnId);
+        const body = via === 'byAbdm'
+            ? { scope: ['abha-enrol', 'mobile-verify'], authData: { authMethods: ['otp'], otp: { txnId, otpValue } } }
+            : {
+                authData: { authMethods: ['otp'], otp: { txnId, otpValue, ...(mobile ? { mobile } : {}) } },
+                consent: ENROL_CONSENT
+            };
         const path = via === 'byAbdm' ? PATHS.enrolAuthByAbdm : PATHS.enrolByAadhaar;
-        const { json, mock } = await this.authorized(path, { txnId, otp: code });
-        const abhaAddress = String(json?.abhaAddress || json?.abha_address || '').trim();
+        const { json, mock } = await this.authorized(path, body, 'POST', snapshot);
+        assertAuthSucceeded(json);
+        const profile = json?.ABHAProfile || {};
+        const abhaAddress = String(
+            profile.preferredAbhaAddress
+            || (Array.isArray(profile.phrAddress) ? profile.phrAddress[0] : '')
+            || json?.abhaAddress || json?.abha_address
+            || profile.ABHANumber || ''
+        ).trim();
         if (!abhaAddress) throw new Error('ABDM could not create the health ID. Please retry.');
-        return { abhaAddress, name: String(json?.name || '').trim(), mock };
+        this.enrolMobiles.delete(txnId);
+        return { abhaAddress, name: fullName(profile) || String(json?.name || '').trim(), mock };
     }
 
     /** Starts profile login: sends an OTP for an existing health ID address. */
     async requestLoginOtp(abhaAddress: string): Promise<{ txnId: string; mock: boolean; hint?: string }> {
         const address = String(abhaAddress || '').trim();
         if (!address) throw new Error('Health ID is required.');
-        // Documented v3 envelope (scope/loginHint/loginId/otpSystem). The
-        // address-as-loginId mapping must be reconfirmed against the sandbox
-        // at credential time; only mock traffic is exercised here.
+        // An ABHA number logs in through the profile route; an ABHA address
+        // through the PHR route. Both send the OTP to the ABHA's mobile.
         const snapshot = this.resolveSnapshot();
-        const loginId = snapshot.mock
-            ? address
-            : AbdmRelayService.encryptWithPublicKey(address, await this.getGatewayPublicKey(snapshot));
-        const { json, mock } = await this.authorized(PATHS.loginRequestOtp, {
-            scope: ['abha-login'],
-            loginHint: 'abha-number',
-            loginId,
-            otpSystem: 'abdm'
-        }, 'POST', snapshot);
+        const number = formatAbhaNumber(address);
+        const route: 'profile' | 'phr' = number ? 'profile' : 'phr';
+        const loginId = await this.sealed(number || address, snapshot);
+        const { json, mock } = await this.authorized(
+            route === 'profile' ? PATHS.loginRequestOtp : PATHS.phrLoginRequestOtp,
+            {
+                scope: route === 'profile' ? ['abha-login', 'mobile-verify'] : ['abha-address-login', 'mobile-verify'],
+                loginHint: route === 'profile' ? 'abha-number' : 'abha-address',
+                loginId,
+                otpSystem: 'abdm'
+            },
+            'POST',
+            snapshot
+        );
         const txnId = String(json?.txnId || json?.txn_id || '');
         if (!txnId) throw new Error('ABDM login did not return a transaction.');
         if (mock) this.mockLoginTxns.set(txnId, address);
+        else this.loginRoutes.set(txnId, route);
         return mock ? { txnId, mock, hint: MOCK_OTP_HINT } : { txnId, mock };
     }
 
@@ -204,12 +288,10 @@ export class AbdmAbhaService {
         if (code.length !== 6) throw new Error('The 6-digit code is required.');
         const snapshot = this.resolveSnapshot();
         // ABDM requires RSA-encrypted OTPs on live calls; mock stays plaintext.
-        const otpValue = snapshot.mock
-            ? code
-            : AbdmRelayService.encryptWithPublicKey(code, await this.getGatewayPublicKey(snapshot));
-        const { json, mock } = await this.authorized(PATHS.loginVerify, {
-            txnId,
-            scope: ['abha-login'],
+        const otpValue = await this.sealed(code, snapshot);
+        const route = this.loginRoutes.get(txnId) || 'profile';
+        const { json, mock } = await this.authorized(route === 'profile' ? PATHS.loginVerify : PATHS.phrLoginVerify, {
+            scope: route === 'profile' ? ['abha-login', 'mobile-verify'] : ['abha-address-login', 'mobile-verify'],
             authData: { authMethods: ['otp'], otp: { txnId, otpValue } }
         }, 'POST', snapshot);
         if (mock) {
@@ -219,35 +301,49 @@ export class AbdmAbhaService {
             if (!address) throw new Error('ABDM could not verify the health ID. Please retry.');
             return { abhaAddress: address, name: 'Demo Patient', mock };
         }
-        const profile = json?.ABHAProfile || {};
+        assertAuthSucceeded(json);
+        this.loginRoutes.delete(txnId);
+        // Profile login lists `accounts`, PHR login `users`; older shapes
+        // carry an ABHAProfile.
+        const account = (Array.isArray(json?.accounts) && json.accounts[0])
+            || (Array.isArray(json?.users) && json.users[0])
+            || json?.ABHAProfile || {};
         const abhaAddress = String(
-            profile.preferredAbhaAddress
-            || (Array.isArray(profile.phrAddress) ? profile.phrAddress[0] : '')
-            || json?.abhaAddress || json?.abha_address || ''
+            account.preferredAbhaAddress || account.abhaAddress
+            || (Array.isArray(account.phrAddress) ? account.phrAddress[0] : '')
+            || json?.abhaAddress || json?.abha_address
+            || account.ABHANumber || account.abhaNumber || ''
         ).trim();
         if (!abhaAddress) throw new Error('ABDM could not verify the health ID. Please retry.');
-        const name = String(
-            profile.name
-            || [profile.firstName, profile.lastName].filter(Boolean).join(' ')
-            || json?.name || ''
-        ).trim();
-        return { abhaAddress, name, mock };
+        return { abhaAddress, name: fullName(account) || String(json?.name || '').trim(), mock };
     }
 
     /** Checks whether a health ID exists and returns the holder name. */
     async lookupAddress(abhaAddress: string): Promise<{ exists: boolean; name: string; mock: boolean }> {
         const address = String(abhaAddress || '').trim();
         if (!address) throw new Error('Health ID is required.');
-        const { json, mock } = await this.authorized(PATHS.verifyAbha, { abhaAddress: address });
+        // PHR search needs no patient token; an unknown address is an error
+        // answer ("User not found"), which reads as not found here.
+        let result: { json: any; mock: boolean };
+        try {
+            result = await this.authorized(PATHS.phrSearch, { abhaAddress: address });
+        } catch (error) {
+            if (error instanceof Error && /user not found/i.test(error.message)) return { exists: false, name: '', mock: false };
+            throw error;
+        }
+        const { json, mock } = result;
         if (json && (json.exists === false || json.found === false)) {
             return { exists: false, name: '', mock };
         }
-        return { exists: true, name: String(json?.name || '').trim(), mock };
+        return { exists: true, name: fullName(json), mock };
     }
 
     /** Fetches the address suggestions offered during enrollment (v3 suggestion). */
-    async suggestAbhaAddresses(): Promise<{ suggestions: string[]; mock: boolean }> {
-        const { json, mock } = await this.authorized(PATHS.enrolSuggestion, null, 'GET');
+    async suggestAbhaAddresses(txnId: string): Promise<{ suggestions: string[]; mock: boolean }> {
+        const txn = String(txnId || '').trim();
+        if (!txn) throw new Error('Enrollment transaction is missing. Request a new code.');
+        // ABDM reads the enrolment transaction from this header on the GET.
+        const { json, mock } = await this.authorized(PATHS.enrolSuggestion, null, 'GET', this.resolveSnapshot(), { 'Transaction_Id': txn });
         const list = firstArray(json, ['abhaAddresses', 'suggestions']);
         return { suggestions: list.map((s: unknown) => String(s ?? '').trim()).filter(Boolean), mock };
     }
@@ -257,14 +353,24 @@ export class AbdmAbhaService {
         if (!String(txnId || '').trim()) throw new Error('Enrollment transaction is missing. Request a new code.');
         const address = String(abhaAddress || '').trim();
         if (!address) throw new Error('ABHA address is required.');
-        const { mock } = await this.authorized(PATHS.enrolAbhaAddress, { txnId: txnId.trim(), abhaAddress: address });
+        const { mock } = await this.authorized(PATHS.enrolAbhaAddress, { txnId: txnId.trim(), abhaAddress: address, preferred: 1 });
         return { mock };
     }
 
     /** Finds ABHA records matching the given identifiers (v3 abha/search). */
     async searchAbha(criteria: Record<string, string>): Promise<{ results: any[]; mock: boolean }> {
-        const { json, mock } = await this.authorized(PATHS.abhaSearch, criteria || {});
-        const results = firstArray(json, ['results', 'abhaProfiles']);
+        const mobileDigits = String(criteria?.['mobile'] || '').replace(/\D/g, '').slice(-10);
+        if (mobileDigits.length !== 10) throw new Error('Mobile number must be 10 digits.');
+        const snapshot = this.resolveSnapshot();
+        const { json, mock } = await this.authorized(PATHS.abhaSearch, {
+            scope: ['search-abha'],
+            mobile: await this.sealed(mobileDigits, snapshot)
+        }, 'POST', snapshot);
+        // Live answers are [{ txnId, ABHA: [...] }]; keep the txnId on each row
+        // so a login can follow from the chosen record.
+        const live = Array.isArray(json) ? json.flatMap((group: any) =>
+            (Array.isArray(group?.ABHA) ? group.ABHA : []).map((row: any) => ({ ...row, txnId: group.txnId }))) : [];
+        const results = live.length ? live : firstArray(json, ['results', 'abhaProfiles']);
         return { results, mock };
     }
 
@@ -354,16 +460,16 @@ export class AbdmAbhaService {
         if (path === PATHS.loginVerifyUser) {
             return { abhaAddress: 'demo.patient@sbx', name: 'Demo Patient' };
         }
-        if (path === PATHS.loginRequestOtp) {
+        if (path === PATHS.loginRequestOtp || path === PATHS.phrLoginRequestOtp) {
             return { txnId: `mock-login-${now}` };
         }
-        if (path === PATHS.loginVerify) {
+        if (path === PATHS.loginVerify || path === PATHS.phrLoginVerify) {
             return { ABHAProfile: { preferredAbhaAddress: 'demo.patient@sbx', name: 'Demo Patient' } };
         }
-        if (path === PATHS.verifyAbha) {
+        if (path === PATHS.phrSearch) {
             const address = String(body?.abhaAddress || '');
             if (!address || address.startsWith('unknown')) return { exists: false };
-            return { exists: true, name: 'Demo Patient' };
+            return { abhaAddress: address, fullName: 'Demo Patient' };
         }
         if (path === PATHS.abhaCard) {
             return { name: 'Demo Patient', gender: 'Female', dateOfBirth: '1990-05-14' };

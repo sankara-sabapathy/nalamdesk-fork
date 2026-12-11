@@ -26,12 +26,14 @@ export const ALLOWED_ROUTES: readonly AllowedRoute[] = [
     { upstream: 'abha', method: 'POST', pattern: /^\/v3\/profile\/login\/verify$/, milestone: 'M1' },
     { upstream: 'abha', method: 'POST', pattern: /^\/v3\/profile\/login\/verify\/user$/, milestone: 'M1' },
     { upstream: 'abha', method: 'POST', pattern: /^\/v3\/profile\/login\/search$/, milestone: 'M1' },
-    { upstream: 'abha', method: 'POST', pattern: /^\/v3\/profile\/account\/verify$/, milestone: 'M1' },
     { upstream: 'abha', method: 'POST', pattern: /^\/v3\/profile\/account\/request\/otp$/, milestone: 'M1' },
     { upstream: 'abha', method: 'POST', pattern: /^\/v3\/profile\/account\/abha\/search$/, milestone: 'M1' },
     { upstream: 'abha', method: 'GET', pattern: /^\/v3\/profile\/account$/, milestone: 'M1' },
     { upstream: 'abha', method: 'GET', pattern: /^\/v3\/profile\/account\/abha-card$/, milestone: 'M1' },
     { upstream: 'abha', method: 'GET', pattern: /^\/v3\/profile\/account\/qrCode$/, milestone: 'M1' },
+    // M1: login and lookup by ABHA address (PHR routes on the ABHA host);
+    // the profile login above takes an ABHA number only (confirmed live, #152).
+    { upstream: 'abha', method: 'POST', pattern: /^\/v3\/phr\/web\/login\/abha\/(request\/otp|verify|search)$/, milestone: 'M1' },
     // M1: scan-and-share response (gateway).
     { upstream: 'gateway', method: 'POST', pattern: /^\/patient-share\/v3\/on-share$/, milestone: 'M1' },
     // M2: HIP discovery, linking, consent and data flow (gateway).
