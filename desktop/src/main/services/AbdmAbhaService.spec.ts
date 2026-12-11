@@ -154,7 +154,7 @@ describe('AbdmAbhaService (through the relay)', () => {
         const svc = new AbdmAbhaService({ relay });
         await expect(svc.suggestAbhaAddresses('')).rejects.toThrow('transaction is missing');
         expect(await svc.suggestAbhaAddresses('txn-1')).toMatchObject({ suggestions: ['real.1990'], mock: false });
-        expect(relay.send.mock.calls[0]).toEqual(['abha', 'GET', '/v3/enrollment/enrol/suggestion', undefined, { 'Transaction_Id': 'txn-1' }]);
+        expect(relay.send.mock.calls[0]).toEqual(['abha', 'GET', '/v3/enrollment/enrol/suggestion', undefined, { 'transaction_id': 'txn-1' }]);
         expect(await svc.setEnrolAbhaAddress('txn-1', 'real.1990')).toEqual({ mock: false });
         expect(relay.send.mock.calls[1]!.slice(1, 4)).toEqual(['POST', '/v3/enrollment/enrol/abha-address', { txnId: 'txn-1', abhaAddress: 'real.1990', preferred: 1 }]);
     });
@@ -236,20 +236,39 @@ describe('AbdmAbhaService (through the relay)', () => {
             .rejects.toThrow('did not return a transaction');
     });
 
-    it('looks up an address and fetches the card through the relay', async () => {
-        const relay = liveRelay({
-            '/v3/phr/web/login/abha/search': { exists: false },
-            '/v3/profile/account/abha-card': { name: 'Real', gender: 'M', dob: '1990-01-01', image: 'AAAA', mimeType: 'image/png' }
-        });
+    it('looks up an address through the PHR search', async () => {
+        const relay = liveRelay({ '/v3/phr/web/login/abha/search': { exists: false } });
         const svc = new AbdmAbhaService({ relay });
-
         expect(await svc.lookupAddress('real@abdm')).toEqual({ exists: false, name: '', mock: false });
         expect(relay.send).toHaveBeenLastCalledWith('abha', 'POST', '/v3/phr/web/login/abha/search', { abhaAddress: 'real@abdm' });
+    });
 
-        expect(await svc.getCard('real@abdm')).toEqual({
-            abhaAddress: 'real@abdm', name: 'Real', gender: 'M', dateOfBirth: '1990-01-01', imageBase64: 'AAAA', mimeType: 'image/png', mock: false
+    it('fetches the card only with the patient token from a login, on the route that issued it', async () => {
+        let now = 0;
+        const relay = liveRelay({
+            '/v3/profile/login/request/otp': { txnId: 'n-1' },
+            '/v3/profile/login/verify': { authResult: 'success', token: 'user.jwt.1', expiresIn: 1800, accounts: [{ ABHANumber: '91-1234-5678-9012', preferredAbhaAddress: 'real@sbx', name: 'Real' }] },
+            '/v3/phr/web/login/abha/request/otp': { txnId: 'p-1' },
+            '/v3/phr/web/login/abha/verify': { authResult: 'success', token: 'user.jwt.2', users: [{ abhaAddress: 'other@sbx' }] },
+            '/v3/profile/account/abha-card': { contentType: 'image/png', base64: 'iVBOR' },
+            '/v3/phr/web/login/profile/abha/phr-card': { contentType: 'application/pdf', base64: 'JVBER' }
         });
-        expect(relay.send).toHaveBeenLastCalledWith('abha', 'GET', '/v3/profile/account/abha-card', undefined);
+        const svc = new AbdmAbhaService({ relay, nowMs: () => now });
+        await expect(svc.getCard('real@sbx')).rejects.toThrow('Verify this health ID with a code first');
+
+        await svc.requestLoginOtp('91-1234-5678-9012');
+        await svc.verifyLoginOtp('n-1', '482916');
+        expect(await svc.getCard('Real@SBX')).toEqual({ abhaAddress: 'Real@SBX', name: '', imageBase64: 'iVBOR', mimeType: 'image/png', mock: false });
+        expect(relay.send).toHaveBeenLastCalledWith('abha', 'GET', '/v3/profile/account/abha-card', undefined, { 'x-token': 'Bearer user.jwt.1' });
+        expect((await svc.getCard('91-1234-5678-9012')).imageBase64).toBe('iVBOR');
+
+        await svc.requestLoginOtp('other@sbx');
+        await svc.verifyLoginOtp('p-1', '482916');
+        expect((await svc.getCard('other@sbx')).mimeType).toBe('application/pdf');
+        expect(relay.send).toHaveBeenLastCalledWith('abha', 'GET', '/v3/phr/web/login/profile/abha/phr-card', undefined, { 'x-token': 'Bearer user.jwt.2' });
+
+        now += 30 * 60 * 1000;
+        await expect(svc.getCard('real@sbx')).rejects.toThrow('Verify this health ID');
     });
 
     it('fetches the certificate once a day, and again after invalidation', async () => {

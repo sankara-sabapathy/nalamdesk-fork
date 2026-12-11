@@ -1,4 +1,5 @@
 import { AbdmRelayService, type AbdmUpstream } from './AbdmRelayService';
+import type { AbdmRequestHeaders } from '../cloud/SignedCloudClient';
 
 export interface AbdmAbhaDeps {
     /** The relay connection; without one every call is served by the mock. */
@@ -51,6 +52,8 @@ const PATHS = {
     profileAccount: '/v3/profile/account',
     profileQrCode: '/v3/profile/account/qrCode',
     abhaCard: '/v3/profile/account/abha-card',
+    // Card for a session from an ABHA address login (X-token from the PHR route).
+    phrCard: '/v3/phr/web/login/profile/abha/phr-card',
     profileRequestOtp: '/v3/profile/account/request/otp',
     abhaSearch: '/v3/profile/account/abha/search',
     // ABHA public key for encrypting Aadhaar, mobile, login IDs and OTPs.
@@ -127,6 +130,31 @@ export class AbdmAbhaService {
     // the matching verify route; and the mobile an enrolment was started with.
     private loginRoutes = new Map<string, 'profile' | 'phr'>();
     private enrolMobiles = new Map<string, string>();
+    // The patient's own token from a live login or enrolment, by ABHA
+    // address, so the card can be fetched right after. Memory only, never
+    // stored, and dropped at ABDM's expiry.
+    private userTokens = new Map<string, { token: string; route: 'profile' | 'phr'; expiresAt: number }>();
+
+    private rememberUserToken(addresses: string[], token: unknown, expiresIn: unknown, route: 'profile' | 'phr'): void {
+        const value = String(token || '').trim();
+        if (!value) return;
+        const ttlMs = Number(expiresIn) > 0 ? Number(expiresIn) * 1000 : 30 * 60 * 1000;
+        for (const address of addresses) {
+            const key = String(address || '').trim().toLowerCase();
+            if (key) this.userTokens.set(key, { token: value, route, expiresAt: this.nowMs() + ttlMs - 60_000 });
+        }
+    }
+
+    private userToken(address: string): { token: string; route: 'profile' | 'phr' } | null {
+        const key = address.trim().toLowerCase();
+        const entry = this.userTokens.get(key);
+        if (!entry) return null;
+        if (this.nowMs() >= entry.expiresAt) {
+            this.userTokens.delete(key);
+            return null;
+        }
+        return entry;
+    }
 
     constructor(private readonly deps: AbdmAbhaDeps = {}) { }
 
@@ -150,7 +178,7 @@ export class AbdmAbhaService {
         body: unknown,
         method: 'GET' | 'POST' = 'POST',
         snapshot: Snapshot = this.resolveSnapshot(),
-        headers?: Record<string, string>
+        headers?: AbdmRequestHeaders
     ): Promise<{ json: any; mock: boolean }> {
         if (snapshot.mock || !this.deps.relay) {
             return { json: this.mockRespond(path, body), mock: true };
@@ -250,6 +278,9 @@ export class AbdmAbhaService {
         ).trim();
         if (!abhaAddress) throw new Error('ABDM could not create the health ID. Please retry.');
         this.enrolMobiles.delete(txnId);
+        if (!mock) {
+            this.rememberUserToken([abhaAddress, profile.ABHANumber], json?.tokens?.token ?? json?.token, json?.tokens?.expiresIn ?? json?.expiresIn, 'profile');
+        }
         return { abhaAddress, name: fullName(profile) || String(json?.name || '').trim(), mock };
     }
 
@@ -315,6 +346,12 @@ export class AbdmAbhaService {
             || account.ABHANumber || account.abhaNumber || ''
         ).trim();
         if (!abhaAddress) throw new Error('ABDM could not verify the health ID. Please retry.');
+        this.rememberUserToken(
+            [abhaAddress, account.ABHANumber, account.abhaNumber],
+            json?.token ?? json?.tokens?.token,
+            json?.expiresIn ?? json?.tokens?.expiresIn,
+            route
+        );
         return { abhaAddress, name: fullName(account) || String(json?.name || '').trim(), mock };
     }
 
@@ -343,7 +380,7 @@ export class AbdmAbhaService {
         const txn = String(txnId || '').trim();
         if (!txn) throw new Error('Enrollment transaction is missing. Request a new code.');
         // ABDM reads the enrolment transaction from this header on the GET.
-        const { json, mock } = await this.authorized(PATHS.enrolSuggestion, null, 'GET', this.resolveSnapshot(), { 'Transaction_Id': txn });
+        const { json, mock } = await this.authorized(PATHS.enrolSuggestion, null, 'GET', this.resolveSnapshot(), { 'transaction_id': txn });
         const list = firstArray(json, ['abhaAddresses', 'suggestions']);
         return { suggestions: list.map((s: unknown) => String(s ?? '').trim()).filter(Boolean), mock };
     }
@@ -416,7 +453,32 @@ export class AbdmAbhaService {
     async getCard(abhaAddress: string): Promise<AbdmCard> {
         const address = String(abhaAddress || '').trim();
         if (!address) throw new Error('Health ID is required.');
-        const { json, mock } = await this.authorized(PATHS.abhaCard, { abhaAddress: address }, 'GET');
+        const snapshot = this.resolveSnapshot();
+        if (!snapshot.mock) {
+            // ABDM serves the card only to the patient's own session.
+            const session = this.userToken(address);
+            if (!session) throw new Error('Verify this health ID with a code first, then fetch the card.');
+            const { json } = await this.authorized(
+                session.route === 'phr' ? PATHS.phrCard : PATHS.abhaCard,
+                null,
+                'GET',
+                snapshot,
+                { 'x-token': `Bearer ${session.token}` }
+            );
+            if (json?.base64) {
+                return { abhaAddress: address, name: '', imageBase64: json.base64, mimeType: json.contentType || 'image/png', mock: false };
+            }
+            return {
+                abhaAddress: address,
+                name: fullName(json),
+                gender: String(json?.gender || '').trim() || undefined,
+                dateOfBirth: String(json?.dateOfBirth || json?.dob || '').trim() || undefined,
+                imageBase64: json?.imageBase64 || json?.image || undefined,
+                mimeType: json?.mimeType || undefined,
+                mock: false
+            };
+        }
+        const { json, mock } = await this.authorized(PATHS.abhaCard, { abhaAddress: address }, 'GET', snapshot);
         return {
             abhaAddress: address,
             name: String(json?.name || '').trim(),

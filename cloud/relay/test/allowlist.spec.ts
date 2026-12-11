@@ -15,6 +15,7 @@ describe('resolveRoute', () => {
         ['POST', '/abdm/abha/v3/phr/web/login/abha/request/otp', 'abha', '/v3/phr/web/login/abha/request/otp'],
         ['POST', '/abdm/abha/v3/phr/web/login/abha/verify', 'abha', '/v3/phr/web/login/abha/verify'],
         ['POST', '/abdm/abha/v3/phr/web/login/abha/search', 'abha', '/v3/phr/web/login/abha/search'],
+        ['GET', '/abdm/abha/v3/phr/web/login/profile/abha/phr-card', 'abha', '/v3/phr/web/login/profile/abha/phr-card'],
         ['POST', '/abdm/abha/v3/profile/account/request/otp', 'abha', '/v3/profile/account/request/otp'],
         ['POST', '/abdm/abha/v3/profile/account/abha/search', 'abha', '/v3/profile/account/abha/search'],
         ['GET', '/abdm/abha/v3/profile/account', 'abha', '/v3/profile/account'],

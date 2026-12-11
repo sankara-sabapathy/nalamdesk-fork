@@ -34,6 +34,7 @@ export const ALLOWED_ROUTES: readonly AllowedRoute[] = [
     // M1: login and lookup by ABHA address (PHR routes on the ABHA host);
     // the profile login above takes an ABHA number only (confirmed live, #152).
     { upstream: 'abha', method: 'POST', pattern: /^\/v3\/phr\/web\/login\/abha\/(request\/otp|verify|search)$/, milestone: 'M1' },
+    { upstream: 'abha', method: 'GET', pattern: /^\/v3\/phr\/web\/login\/profile\/abha\/phr-card$/, milestone: 'M1' },
     // M1: scan-and-share response (gateway).
     { upstream: 'gateway', method: 'POST', pattern: /^\/patient-share\/v3\/on-share$/, milestone: 'M1' },
     // M2: HIP discovery, linking, consent and data flow (gateway).
