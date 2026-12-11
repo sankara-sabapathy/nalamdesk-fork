@@ -1,6 +1,15 @@
 import * as crypto from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
 import { AbdmAbhaService, formatAbhaNumber, toPublicKeyPem } from './AbdmAbhaService';
+import { ABHA_DECLARATIONS } from '../../shared/abha-consent';
+
+const CONSENT = {
+    termsAgreed: true,
+    declarations: ABHA_DECLARATIONS.map((d) => d.required),
+    workerConfirmed: true,
+    beneficiaryConfirmed: true,
+    beneficiaryName: 'Real Patient'
+};
 
 function mockRelay() {
     return { isMockMode: () => true, send: vi.fn() };
@@ -28,9 +37,25 @@ function liveRelay(answers: Record<string, unknown> = {}, cert: unknown = { publ
 }
 
 describe('AbdmAbhaService (mock gateway)', () => {
+    it('refuses enrolment until every consent box is in, before calling anything', async () => {
+        const relay = mockRelay();
+        const svc = new AbdmAbhaService({ relay });
+        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234' })).rejects.toThrow('must agree');
+        for (const partial of [
+            { ...CONSENT, termsAgreed: false },
+            { ...CONSENT, workerConfirmed: false },
+            { ...CONSENT, beneficiaryConfirmed: false },
+            { ...CONSENT, declarations: CONSENT.declarations.map(() => true) },
+            { ...CONSENT, declarations: CONSENT.declarations.slice(1) }
+        ]) {
+            await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: partial })).rejects.toThrow('must agree');
+        }
+        expect(relay.send).not.toHaveBeenCalled();
+    });
+
     it('validates identifiers before requesting enrollment codes', async () => {
         const svc = new AbdmAbhaService({ relay: mockRelay() });
-        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123' }))
+        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123', consent: CONSENT }))
             .rejects.toThrow('12 digits');
         await expect(svc.requestEnrollmentOtp({ via: 'mobile', identifier: '9876543210' }))
             .rejects.toThrow('starts with an Aadhaar number');
@@ -39,7 +64,7 @@ describe('AbdmAbhaService (mock gateway)', () => {
     it('runs the mock enrollment round trip with any 6-digit code, and never calls the relay', async () => {
         const relay = mockRelay();
         const svc = new AbdmAbhaService({ relay });
-        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234' });
+        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
         expect(started.txnId.startsWith('mock-txn-')).toBe(true);
         expect(started.mock).toBe(true);
         expect(started.hint).toContain('6-digit');
@@ -112,7 +137,7 @@ describe('AbdmAbhaService (through the relay)', () => {
         });
         const svc = new AbdmAbhaService({ relay });
 
-        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '1234 5678 9012', mobile: '+91 98765 43210' });
+        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '1234 5678 9012', mobile: '+91 98765 43210', consent: CONSENT });
         expect(started).toEqual({ txnId: 'live-txn-1', mock: false });
         const [upstream, method, path, body] = relay.send.mock.calls[1]!;
         expect([upstream, method, path]).toEqual(['abha', 'POST', '/v3/enrollment/request/otp']);
@@ -132,7 +157,7 @@ describe('AbdmAbhaService (through the relay)', () => {
     it('refuses a malformed enrolment mobile before calling ABDM', async () => {
         const relay = liveRelay();
         const svc = new AbdmAbhaService({ relay });
-        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '12345' })).rejects.toThrow('10 digits');
+        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '12345', consent: CONSENT })).rejects.toThrow('10 digits');
         expect(relay.send).not.toHaveBeenCalled();
     });
 
@@ -277,22 +302,22 @@ describe('AbdmAbhaService (through the relay)', () => {
         const svc = new AbdmAbhaService({ relay, nowMs: () => now });
         const certCalls = () => relay.send.mock.calls.filter((call) => call[2] === '/v3/profile/public/certificate').length;
 
-        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234' });
-        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234' });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
         expect(certCalls()).toBe(1);
 
         svc.invalidateCert();
-        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234' });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
         expect(certCalls()).toBe(2);
 
         now += 25 * 60 * 60 * 1000;
-        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234' });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
         expect(certCalls()).toBe(3);
     });
 
     it('fails plainly when the certificate is unusable', async () => {
         const svc = new AbdmAbhaService({ relay: liveRelay({}, { publicKey: 'nope' }) });
-        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234' })).rejects.toThrow('usable public key');
+        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT })).rejects.toThrow('usable public key');
     });
 
     it('decides mock or relay once per operation, so pairing mid-flight never sends plaintext', async () => {
@@ -300,7 +325,7 @@ describe('AbdmAbhaService (through the relay)', () => {
         relay.isMockMode.mockReturnValueOnce(true);
         const svc = new AbdmAbhaService({ relay });
 
-        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234' });
+        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
 
         expect(started.mock).toBe(true);
         expect(relay.send).not.toHaveBeenCalled();

@@ -83,7 +83,26 @@ describe('AbhaModalComponent', () => {
         });
         component.step = 'enroll';
         component.identifier = '123412341234';
+        component.patientId = 7;
+        component.patientName = 'Asha';
+        component.workerName = 'Dr Rao';
+
+        // Nothing leaves until the terms, every required declaration and both confirmations are in.
         await component.requestOtp();
+        expect(mockDataService.invoke).not.toHaveBeenCalled();
+        expect(component.beneficiaryConfirmation).toContain('I, Asha,');
+        expect(component.workerConfirmation).toContain('I, Dr Rao,');
+        agreeToConsent(component);
+        component.consentDeclarations[1] = true;
+        expect(component.consentComplete).toBe(false);
+        component.consentDeclarations[1] = false;
+        expect(component.consentComplete).toBe(true);
+
+        await component.requestOtp();
+        expect(mockDataService.invoke).toHaveBeenCalledWith('abdmAbhaRequestOtp', expect.objectContaining({
+            patientId: 7,
+            consent: { termsAgreed: true, declarations: [true, false, true, true, true], workerConfirmed: true, beneficiaryConfirmed: true, beneficiaryName: 'Asha' }
+        }));
         expect(component.step).toBe('otp');
         expect(component.txnId).toBe('mock-txn-1');
 
@@ -166,6 +185,7 @@ describe('AbhaModalComponent', () => {
 
         mockDataService.invoke.mockRejectedValueOnce(new Error('sms down'));
         component.identifier = '9999999999';
+        agreeToConsent(component);
         await component.requestOtp();
         expect(component.error).toBe('sms down');
 
@@ -269,3 +289,10 @@ describe('AbhaModalComponent', () => {
         expect(doc.save).toHaveBeenCalledTimes(2);
     });
 });
+
+function agreeToConsent(component: AbhaModalComponent): void {
+    component.consentTerms = true;
+    component.consentDeclarations = component.declarations.map((d) => d.required);
+    component.consentWorker = true;
+    component.consentBeneficiary = true;
+}

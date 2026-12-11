@@ -1,5 +1,6 @@
 import { AbdmRelayService, type AbdmUpstream } from './AbdmRelayService';
 import type { AbdmRequestHeaders } from '../cloud/SignedCloudClient';
+import { ABHA_ENROL_CONSENT, assertAbhaConsent, type AbhaConsentInput } from '../../shared/abha-consent';
 
 export interface AbdmAbhaDeps {
     /** The relay connection; without one every call is served by the mock. */
@@ -12,6 +13,8 @@ export interface AbdmOtpRequest {
     identifier: string;
     /** Mobile number for ABHA messages; ABDM asks for it when the enrolment is confirmed. */
     mobile?: string;
+    /** The patient's agreement to the ABHA terms and declarations (CRT_ABHA_102). */
+    consent?: AbhaConsentInput;
 }
 
 export interface AbdmEnrolConfirm {
@@ -78,7 +81,6 @@ function firstArray(json: any, keys: readonly string[]): any[] {
 }
 
 // ABDM v3 request vocabulary, as the sandbox accepts it (#152).
-const ENROL_CONSENT = { code: 'abha-enrollment', version: '1.4' };
 const ABHA_NUMBER = /^\d{14}$/;
 
 /** `91-1234-5678-9012` for 14 digits typed with or without dashes or spaces, else null. */
@@ -225,6 +227,8 @@ export class AbdmAbhaService {
         if (identifier.length !== 12) {
             throw new Error('Aadhaar number must be 12 digits.');
         }
+        // Nothing about the Aadhaar number leaves this computer before consent.
+        assertAbhaConsent(request?.consent);
         const mobile = String(request?.mobile || '').replace(/\D/g, '').slice(-10);
         if (request?.mobile && mobile.length !== 10) {
             throw new Error('Mobile number must be 10 digits.');
@@ -264,7 +268,7 @@ export class AbdmAbhaService {
             ? { scope: ['abha-enrol', 'mobile-verify'], authData: { authMethods: ['otp'], otp: { txnId, otpValue } } }
             : {
                 authData: { authMethods: ['otp'], otp: { txnId, otpValue, ...(mobile ? { mobile } : {}) } },
-                consent: ENROL_CONSENT
+                consent: { ...ABHA_ENROL_CONSENT }
             };
         const path = via === 'byAbdm' ? PATHS.enrolAuthByAbdm : PATHS.enrolByAadhaar;
         const { json, mock } = await this.authorized(path, body, 'POST', snapshot);

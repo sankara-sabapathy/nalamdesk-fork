@@ -22,6 +22,7 @@ import { CLINIC_EVENT_TOPICS, createClinicServices, type ClinicServiceEvent } fr
 import {
     assertMethodAccess, BACKUP_IPC_CHANNELS, backupScheduleFollower, CLOUD_IPC_CHANNELS, createBackupMethods, createCloudMethods
 } from '../server/runtime/clinicMethods';
+import { abhaConsentAuditDetail, assertAbhaConsent } from '../shared/abha-consent';
 import { getCloudServiceUrl } from '../shared/runtime-config';
 import { buildAuthenticatedLoginResult } from './services/AuthResult';
 import { ProvisioningService } from './services/ProvisioningService';
@@ -1391,7 +1392,12 @@ function requireAbdmDeskRole(user: any) {
 }
 handleGuardedDb('db:abdmAbhaRequestOtp', (_, payload) => {
     const user = requireAbdmDeskRole(sessionService.getUser());
-    return abdmAbhaService.requestEnrollmentOtp(payload || {});
+    const args = payload || {};
+    // Consent is checked and recorded against the patient before the
+    // Aadhaar number goes anywhere (CRT_ABHA_102).
+    const consent = assertAbhaConsent(args.consent);
+    databaseService.logAudit('ABHA_CONSENT', 'patients', Number(args.patientId) || null, user?.id ?? null, abhaConsentAuditDetail(consent, user));
+    return abdmAbhaService.requestEnrollmentOtp({ via: args.via, identifier: args.identifier, mobile: args.mobile, consent });
 });
 handleGuardedDb('db:abdmAbhaRequestLoginOtp', (_, payload) => {
     const user = requireAbdmDeskRole(sessionService.getUser());

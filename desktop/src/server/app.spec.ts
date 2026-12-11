@@ -215,7 +215,7 @@ describe('HTTP /api/ipc ABDM flows for LAN clients', () => {
     beforeEach(() => {
         savedSettings = [];
         rolePerms = {
-            receptionist: ['abdmAbhaLookup', 'abdmLinkAbha', 'abdmGetConfig'],
+            receptionist: ['abdmAbhaLookup', 'abdmLinkAbha', 'abdmGetConfig', 'abdmAbhaRequestOtp'],
             doctor: ['abdmAbhaLookup', 'abdmLinkAbha', 'abdmGetConfig', 'abdmTransferBundle']
         };
         db = {
@@ -244,7 +244,8 @@ describe('HTTP /api/ipc ABDM flows for LAN clients', () => {
                     }]
                 })
             }]),
-            clearFetchedRecords: vi.fn().mockReturnValue({ changes: 1 })
+            clearFetchedRecords: vi.fn().mockReturnValue({ changes: 1 }),
+            logAudit: vi.fn()
         };
         server = new ApiServer(db, os.tmpdir());
     });
@@ -273,6 +274,19 @@ describe('HTTP /api/ipc ABDM flows for LAN clients', () => {
         const lookup = await postIpc('abdmAbhaLookup', [{ abhaAddress: 'demo@sbx' }]);
         expect(lookup.statusCode).toBe(200);
         expect(lookup.json().mock).toBe(true);
+    });
+
+    it('refuses ABHA enrolment over LAN without consent, and records the consent against the patient', async () => {
+        const refused = await postIpc('abdmAbhaRequestOtp', [{ via: 'aadhaar', identifier: '123412341234', patientId: 9 }], 'receptionist');
+        expect(refused.statusCode).not.toBe(200);
+        expect(db.logAudit).not.toHaveBeenCalled();
+
+        const consent = { termsAgreed: true, declarations: [true, false, true, true, true], workerConfirmed: true, beneficiaryConfirmed: true, beneficiaryName: 'Asha' };
+        const sent = await postIpc('abdmAbhaRequestOtp', [{ via: 'aadhaar', identifier: '123412341234', patientId: 9, consent }], 'receptionist');
+        expect(sent.statusCode).toBe(200);
+        expect(sent.json().mock).toBe(true);
+        expect(db.logAudit).toHaveBeenCalledWith('ABHA_CONSENT', 'patients', 9, 7, expect.stringContaining('terms agreed, declarations YNYYY, beneficiary Asha confirmed'));
+        expect(JSON.stringify(db.logAudit.mock.calls)).not.toContain('123412341234');
     });
 
     it('saves ABDM config over LAN for admins, with no ABDM credentials to save', async () => {

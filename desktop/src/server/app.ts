@@ -15,6 +15,7 @@ import { FACILITY_ADMIN_METHODS, ORG_ADMIN_ONLY_METHODS } from '../shared/access
 import { hashUrlForPathname } from '../shared/hash-app-path';
 import { AbdmRelayService, abdmConfigView } from '../main/services/AbdmRelayService';
 import { AbdmAbhaService } from '../main/services/AbdmAbhaService';
+import { abhaConsentAuditDetail, assertAbhaConsent } from '../shared/abha-consent';
 import { HiuService } from '../main/services/HiuService';
 import { HipService } from '../main/services/HipService';
 import { AccessPolicy } from '../main/services/AccessPolicy';
@@ -257,8 +258,13 @@ export class ApiServer {
             }
             case 'abdmAbhaLookup':
                 return abha.lookupAddress(payload['abhaAddress']);
-            case 'abdmAbhaRequestOtp':
-                return abha.requestEnrollmentOtp({ via: payload['via'], identifier: payload['identifier'], mobile: payload['mobile'] });
+            case 'abdmAbhaRequestOtp': {
+                // Consent is checked and recorded against the patient before
+                // the Aadhaar number goes anywhere (CRT_ABHA_102).
+                const consent = assertAbhaConsent(payload['consent']);
+                db.logAudit('ABHA_CONSENT', 'patients', Number(payload['patientId']) || null, user?.id ?? null, abhaConsentAuditDetail(consent, user));
+                return abha.requestEnrollmentOtp({ via: payload['via'], identifier: payload['identifier'], mobile: payload['mobile'], consent });
+            }
             case 'abdmAbhaConfirmOtp':
                 return abha.confirmEnrollmentOtp(payload['txnId'], payload['otp']);
             case 'abdmAbhaRequestLoginOtp':
