@@ -1,6 +1,0 @@
-{
-    "sandbox": [
-        { "id": "demo-clinic", "name": "Demo Clinic" }
-    ],
-    "production": []
-}

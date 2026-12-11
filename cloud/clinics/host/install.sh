@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Sets up or updates a NalamDesk clinic host (Amazon Linux 2023, arm64).
+# Safe to run again: the user data runs it at first boot, and
+# `npm run clinic -- update-host` runs it after a deploy. Both copy the files
+# from S3 to a temporary folder first and run this from there.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+install -d -m 755 /etc/nalamdesk /etc/nalamdesk/caddy /opt/nalamdesk-host
+install -m 600 "$HERE/host.env" /etc/nalamdesk/host.env
+# shellcheck source=/dev/null
+. /etc/nalamdesk/host.env
+install -m 755 "$HERE/nalamdesk-host" /opt/nalamdesk-host/nalamdesk-host
+
+dnf install -y -q docker xfsprogs >/dev/null
+systemctl enable --now docker >/dev/null 2>&1
+
+# 1 GB of swap on small instances, so a burst of sign-ins cannot run a clinic out of memory.
+if [ ! -f /swapfile ] && [ "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -lt 3000000 ]; then
+    dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
+    chmod 600 /swapfile
+    mkswap /swapfile >/dev/null
+    echo '/swapfile none swap defaults 0 0' >> /etc/fstab
+fi
+swapon -a
+
+# Clinic data lives on its own EBS volume (daily snapshots), mounted at DATA_ROOT.
+if ! mountpoint -q "$DATA_ROOT"; then
+    device="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${DATA_VOLUME_ID//-/}"
+    for _ in $(seq 1 60); do [ -e "$device" ] && break; sleep 5; done
+    [ -e "$device" ] || { echo "data volume $DATA_VOLUME_ID is not attached" >&2; exit 1; }
+    blkid "$device" >/dev/null 2>&1 || mkfs.xfs -q "$device"
+    uuid=$(blkid -s UUID -o value "$device")
+    install -d -m 755 "$DATA_ROOT"
+    grep -q "$uuid" /etc/fstab || echo "UUID=$uuid $DATA_ROOT xfs defaults,nofail 0 2" >> /etc/fstab
+    mount "$DATA_ROOT"
+fi
+install -d -m 755 "$DATA_ROOT/clinics"
+
+install -m 644 "$HERE"/nalamdesk-clinic@.service "$HERE"/nalamdesk-caddy.service \
+    "$HERE"/nalamdesk-imds-block.service "$HERE"/nalamdesk-offsite.service "$HERE"/nalamdesk-offsite.timer \
+    /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now nalamdesk-imds-block.service nalamdesk-offsite.timer >/dev/null 2>&1
+
+docker pull -q "$SERVER_IMAGE" >/dev/null
+docker pull -q "$CADDY_IMAGE" >/dev/null
+
+systemctl enable nalamdesk-caddy.service >/dev/null 2>&1
+systemctl restart nalamdesk-caddy.service
+# Restart clinics so an image change takes effect: a few seconds of downtime each.
+for env in "$DATA_ROOT"/clinics/*/clinic.env; do
+    [ -f "$env" ] || continue
+    id=$(basename "$(dirname "$env")")
+    systemctl enable "nalamdesk-clinic@$id.service" >/dev/null 2>&1
+    systemctl restart "nalamdesk-clinic@$id.service"
+done
+echo "NalamDesk host ready."

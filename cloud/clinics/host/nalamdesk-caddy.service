@@ -1,0 +1,21 @@
+[Unit]
+Description=NalamDesk Caddy (HTTPS for every clinic)
+After=docker.service
+Requires=docker.service
+
+[Service]
+EnvironmentFile=/etc/nalamdesk/host.env
+ExecStartPre=/opt/nalamdesk-host/nalamdesk-host caddy-prepare
+ExecStart=/usr/bin/docker run --rm --name nd-caddy -p 80:80 -p 443:443 \
+    --log-opt max-size=10m --log-opt max-file=3 \
+    -v /etc/nalamdesk/caddy:/etc/caddy:ro \
+    -v ${DATA_ROOT}/caddy/data:/data \
+    -v ${DATA_ROOT}/caddy/config:/config \
+    ${CADDY_IMAGE}
+ExecStartPost=/opt/nalamdesk-host/nalamdesk-host caddy-connect
+ExecStop=/usr/bin/docker stop nd-caddy
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

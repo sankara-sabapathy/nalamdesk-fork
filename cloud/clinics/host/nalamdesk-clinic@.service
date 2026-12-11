@@ -1,0 +1,24 @@
+[Unit]
+Description=NalamDesk clinic %i
+After=docker.service nalamdesk-imds-block.service
+Requires=docker.service
+Wants=nalamdesk-imds-block.service
+
+[Service]
+EnvironmentFile=/etc/nalamdesk/host.env
+ExecStartPre=/opt/nalamdesk-host/nalamdesk-host prepare %i
+# Each clinic gets its own network; only Caddy joins it. No port is published.
+ExecStart=/usr/bin/docker run --rm --name nd-%i --network nd-%i \
+    --memory ${CLINIC_MEMORY} --log-opt max-size=10m --log-opt max-file=3 \
+    -v ${DATA_ROOT}/clinics/%i:/var/lib/nalamdesk \
+    -v /run/nalamdesk/%i:/run/nalamdesk:ro \
+    -e NALAMDESK_KEY_FILE=/run/nalamdesk/vault.key \
+    -e NALAMDESK_TLS=proxy \
+    ${SERVER_IMAGE}
+ExecStop=/usr/bin/docker stop -t 30 nd-%i
+TimeoutStopSec=45
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

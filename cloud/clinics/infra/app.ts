@@ -1,0 +1,37 @@
+import { App, Tags } from 'aws-cdk-lib';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import { ClinicsStack } from './clinics-stack.js';
+import { parseStage, stackName } from './contract.js';
+
+// Deploy cloud/core first (it owns the DNS zone). Then:
+//   npx cdk deploy -c zoneName=example.in [-c stage=production] [-c host=b]
+//     [-c instanceType=t4g.small] [-c serverVersion=v0.0.20] [-c acmeEmail=ops@example.in]
+//     [-c amiId=ami-...]   pins the AMI; otherwise the latest Amazon Linux 2023 arm64, kept in cdk.context.json
+const app = new App();
+const context = (name: string): string | undefined => {
+    const value = app.node.tryGetContext(name);
+    return value === undefined || value === '' ? undefined : String(value);
+};
+const stage = parseStage(context('stage'));
+const zoneName = context('zoneName');
+if (!zoneName) throw new Error('Pass -c zoneName=<domain> (the same zone as cloud/core).');
+const host = context('host') ?? 'a';
+const dataVolume = context('dataVolumeGiB');
+const amiId = context('amiId');
+
+new ClinicsStack(app, stackName(stage, host), {
+    env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: 'ap-south-1' },
+    stage,
+    zoneName,
+    host,
+    instanceType: context('instanceType'),
+    dataVolumeGiB: dataVolume ? Number(dataVolume) : undefined,
+    serverVersion: context('serverVersion'),
+    clinicMemory: context('clinicMemory'),
+    acmeEmail: context('acmeEmail'),
+    machineImage: amiId ? ec2.MachineImage.genericLinux({ 'ap-south-1': amiId }) : undefined
+});
+
+Tags.of(app).add('project', 'nalamdesk');
+Tags.of(app).add('component', 'clinics');
+Tags.of(app).add('stage', stage);

@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# NalamDesk clinic host: runs each clinic's nalamdesk-server in its own
+# container behind Caddy (docs/architecture/clinic-hosting.md).
+#
+#   nalamdesk-host add <clinic> <name>     create a clinic, store its handoff in Parameter Store
+#   nalamdesk-host join-code <clinic> [--name <computer>] [--minutes <n>]
+#   nalamdesk-host devices <clinic> list | revoke <id>
+#   nalamdesk-host list                    clinics on this host and their state
+#   nalamdesk-host offsite                 copy every clinic's backups to S3
+#
+# Internal, used by the systemd units: prepare <clinic>, caddy-prepare, caddy-connect.
+set -euo pipefail
+umask 077
+
+CONFIG=${NALAMDESK_HOST_CONFIG:-/etc/nalamdesk/host.env}
+if [ -f "$CONFIG" ]; then
+    set -a
+    # shellcheck source=/dev/null
+    . "$CONFIG"
+    set +a
+fi
+
+: "${STAGE:?STAGE is not set in $CONFIG}"
+: "${CLINIC_DOMAIN:?CLINIC_DOMAIN is not set in $CONFIG}"
+: "${BACKUP_BUCKET:?BACKUP_BUCKET is not set in $CONFIG}"
+: "${SERVER_IMAGE:?SERVER_IMAGE is not set in $CONFIG}"
+CADDY_IMAGE=${CADDY_IMAGE:-caddy:2}
+DATA_ROOT=${DATA_ROOT:-/srv/nalamdesk}
+RUN_ROOT=${RUN_ROOT:-/run/nalamdesk}
+CADDY_DIR=${CADDY_DIR:-/etc/nalamdesk/caddy}
+DOCKER=${DOCKER:-docker}
+AWS=${AWS:-aws}
+CHOWN=${CHOWN:-chown}
+# The server image runs as this user (desktop/packaging/server/Dockerfile).
+SERVER_UID=10001
+
+CLINICS="$DATA_ROOT/clinics"
+PARAMS="/nalamdesk/$STAGE/clinics"
+
+die() { echo "nalamdesk-host: $*" >&2; exit 1; }
+
+valid_id() {
+    [[ "$1" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]] || die "clinic ids are 2 to 41 lowercase letters, digits and hyphens: '$1'"
+}
+
+known_id() {
+    valid_id "$1"
+    [ -f "$CLINICS/$1/clinic.env" ] || die "no clinic '$1' on this host"
+}
+
+clinic_ids() {
+    [ -d "$CLINICS" ] || return 0
+    for dir in "$CLINICS"/*/; do
+        [ -f "$dir/clinic.env" ] && basename "$dir"
+    done
+    return 0
+}
+
+ssm_put() {
+    # A SecureString that must not exist yet: never replaces a clinic's key.
+    "$AWS" ssm put-parameter --name "$1" --type SecureString --value "file://$2" --no-overwrite >/dev/null
+}
+
+ssm_get() {
+    "$AWS" ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text
+}
+
+write_caddyfile() {
+    mkdir -p "$CADDY_DIR"
+    local tmp="$CADDY_DIR/.Caddyfile.$$"
+    {
+        echo "# Written by nalamdesk-host. Do not edit: run 'nalamdesk-host add' instead."
+        if [ -n "${ACME_EMAIL:-}" ]; then
+            printf '{\n\temail %s\n}\n' "$ACME_EMAIL"
+        fi
+        for id in $(clinic_ids); do
+            printf '\n%s.%s {\n\treverse_proxy nd-%s:3000\n}\n' "$id" "$CLINIC_DOMAIN" "$id"
+        done
+    } > "$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$CADDY_DIR/Caddyfile"
+}
+
+ensure_network() {
+    "$DOCKER" network inspect "nd-$1" >/dev/null 2>&1 || "$DOCKER" network create "nd-$1" >/dev/null
+}
+
+caddy_running() {
+    [ "$("$DOCKER" inspect -f '{{.State.Running}}' nd-caddy 2>/dev/null || true)" = "true" ]
+}
+
+connect_caddy() {
+    caddy_running || return 0
+    "$DOCKER" network connect "nd-$1" nd-caddy 2>/dev/null || true
+}
+
+reload_caddy() {
+    caddy_running || return 0
+    "$DOCKER" exec nd-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null
+}
+
+# The vault key lives in Parameter Store and only ever on tmpfs here, never on the data disk.
+fetch_key() {
+    local id=$1 dir="$RUN_ROOT/$1"
+    mkdir -p "$dir"
+    "$CHOWN" "$SERVER_UID:$SERVER_UID" "$dir"
+    chmod 700 "$dir"
+    local b64
+    b64=$(ssm_get "$PARAMS/$id/vault-key")
+    printf '%s' "$b64" | base64 -d > "$dir/vault.key.new"
+    "$CHOWN" "$SERVER_UID:$SERVER_UID" "$dir/vault.key.new"
+    chmod 400 "$dir/vault.key.new"
+    mv -f "$dir/vault.key.new" "$dir/vault.key"
+}
+
+wait_healthy() {
+    local id=$1 status
+    for _ in $(seq 1 60); do
+        status=$("$DOCKER" inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "nd-$id" 2>/dev/null || true)
+        [ "$status" = "healthy" ] && return 0
+        sleep 3
+    done
+    die "clinic '$id' did not become healthy; see: journalctl -u nalamdesk-clinic@$id"
+}
+
+cmd_add() {
+    local id=${1:-} name=${2:-}
+    [ -n "$name" ] || die "usage: nalamdesk-host add <clinic> <clinic name>"
+    valid_id "$id"
+    local data="$CLINICS/$id"
+    [ -e "$data" ] && die "clinic '$id' already exists on this host"
+    if "$AWS" ssm get-parameter --name "$PARAMS/$id/vault-key" >/dev/null 2>&1; then
+        die "a vault key for '$id' already exists in Parameter Store; restore that clinic instead of creating it again"
+    fi
+
+    mkdir -p "$data"
+    "$CHOWN" "$SERVER_UID:$SERVER_UID" "$data"
+    chmod 700 "$data"
+
+    # Global, so the EXIT trap can still see it after this function returns.
+    secrets="$RUN_ROOT/$id-init"
+    mkdir -p "$secrets" "$RUN_ROOT/$id"
+    "$CHOWN" "$SERVER_UID:$SERVER_UID" "$secrets" "$RUN_ROOT/$id"
+    chmod 700 "$secrets" "$RUN_ROOT/$id"
+    trap 'rm -rf "$secrets"' EXIT
+    local password
+    password=$(openssl rand -base64 18)
+    printf '%s\n' "$password" > "$secrets/admin-password"
+    "$CHOWN" "$SERVER_UID:$SERVER_UID" "$secrets/admin-password"
+    chmod 400 "$secrets/admin-password"
+
+    # Creates the vault and a new key file on tmpfs. Its output holds the recovery code.
+    "$DOCKER" run --rm --network none \
+        -v "$data:/var/lib/nalamdesk" \
+        -v "$RUN_ROOT/$id:/run/nalamdesk" \
+        -v "$secrets/admin-password:/run/secrets/admin-password:ro" \
+        -e NALAMDESK_KEY_FILE=/run/nalamdesk/vault.key \
+        -e NALAMDESK_ADMIN_PASSWORD_FILE=/run/secrets/admin-password \
+        "$SERVER_IMAGE" init --clinic-name "$name" > "$secrets/init.txt"
+
+    base64 -w0 "$RUN_ROOT/$id/vault.key" > "$secrets/vault-key.b64"
+    ssm_put "$PARAMS/$id/vault-key" "$secrets/vault-key.b64"
+
+    printf 'CLINIC_NAME=%q\n' "$name" > "$data/clinic.env"
+    chmod 600 "$data/clinic.env"
+    ensure_network "$id"
+    write_caddyfile
+    systemctl enable --now "nalamdesk-clinic@$id.service" >/dev/null 2>&1
+    wait_healthy "$id"
+    connect_caddy "$id"
+    reload_caddy
+
+    "$DOCKER" exec "nd-$id" nalamdesk-server join-code --name "First computer" --minutes 1440 > "$secrets/join.txt"
+    {
+        echo "NalamDesk: $name"
+        echo "Link: https://$id.$CLINIC_DOMAIN"
+        echo "Admin user: admin"
+        echo "Admin password: $password"
+        echo
+        cat "$secrets/init.txt"
+        echo
+        cat "$secrets/join.txt"
+    } > "$secrets/handoff.txt"
+    ssm_put "$PARAMS/$id/handoff" "$secrets/handoff.txt"
+
+    echo "Clinic '$id' is running at https://$id.$CLINIC_DOMAIN"
+    echo "Its sign-in details are in Parameter Store: $PARAMS/$id/handoff"
+}
+
+cmd_prepare() {
+    local id=${1:-}
+    known_id "$id"
+    ensure_network "$id"
+    "$DOCKER" rm -f "nd-$id" >/dev/null 2>&1 || true
+    fetch_key "$id"
+}
+
+cmd_caddy_prepare() {
+    write_caddyfile
+    for id in $(clinic_ids); do ensure_network "$id"; done
+    mkdir -p "$DATA_ROOT/caddy/data" "$DATA_ROOT/caddy/config"
+    "$DOCKER" rm -f nd-caddy >/dev/null 2>&1 || true
+}
+
+cmd_caddy_connect() {
+    for _ in $(seq 1 30); do caddy_running && break; sleep 1; done
+    for id in $(clinic_ids); do connect_caddy "$id"; done
+}
+
+cmd_join_code() {
+    local id=${1:-}; shift || true
+    known_id "$id"
+    "$DOCKER" exec "nd-$id" nalamdesk-server join-code "$@"
+}
+
+cmd_devices() {
+    local id=${1:-}; shift || true
+    known_id "$id"
+    case "${1:-}" in
+        list) "$DOCKER" exec "nd-$id" nalamdesk-server devices list ;;
+        revoke) [ -n "${2:-}" ] || die "usage: nalamdesk-host devices <clinic> revoke <id>"
+                "$DOCKER" exec "nd-$id" nalamdesk-server devices revoke "$2" ;;
+        *) die "usage: nalamdesk-host devices <clinic> list | revoke <id>" ;;
+    esac
+}
+
+cmd_list() {
+    for id in $(clinic_ids); do
+        printf '%s\thttps://%s.%s\t%s\n' "$id" "$id" "$CLINIC_DOMAIN" "$(systemctl is-active "nalamdesk-clinic@$id.service" 2>/dev/null || true)"
+    done
+}
+
+# The server writes a daily encrypted .ndbackup to <data>/backups; it opens only with the clinic's recovery code.
+cmd_offsite() {
+    local failed=0
+    for id in $(clinic_ids); do
+        [ -d "$CLINICS/$id/backups" ] || continue
+        "$AWS" s3 sync "$CLINICS/$id/backups/" "s3://$BACKUP_BUCKET/clinics/$id/" \
+            --exclude '*' --include '*.ndbackup' --only-show-errors || failed=1
+    done
+    return "$failed"
+}
+
+case "${1:-}" in
+    add) shift; cmd_add "$@" ;;
+    join-code) shift; cmd_join_code "$@" ;;
+    devices) shift; cmd_devices "$@" ;;
+    list) cmd_list ;;
+    offsite) cmd_offsite ;;
+    prepare) shift; cmd_prepare "$@" ;;
+    caddy-prepare) cmd_caddy_prepare ;;
+    caddy-connect) cmd_caddy_connect ;;
+    *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -37,11 +37,7 @@ function defaultBrowserName(): string {
   template: `
     <div class="min-h-screen flex items-center justify-center bg-gray-900 text-white p-4">
       <div class="bg-gray-800 p-6 sm:p-8 rounded-lg shadow-xl w-full max-w-sm border border-gray-700">
-        <h2 class="text-2xl font-bold text-center text-blue-400" [class.mb-6]="!clinic">NalamDesk</h2>
-        <div *ngIf="clinic" class="text-center mb-6" data-testid="hosted-clinic">
-          <p class="text-lg font-semibold text-white">{{ clinic.name }}</p>
-          <a href="/switch" class="text-xs text-gray-400 hover:text-blue-400 underline">Not your clinic? Switch clinic</a>
-        </div>
+        <h2 class="text-2xl font-bold text-center text-blue-400 mb-6">NalamDesk</h2>
         <div class="flex justify-center mb-4"><app-language-picker [dark]="true"></app-language-picker></div>
         
         <div *ngIf="error" class="bg-red-900/50 border border-red-500 text-red-200 px-4 py-2 rounded mb-4 text-sm">
@@ -61,13 +57,9 @@ function defaultBrowserName(): string {
         </div>
 
         <form *ngIf="needsJoin" (ngSubmit)="onJoin()" data-testid="join-browser-form">
-          <p *ngIf="!clinic" class="text-sm text-gray-300 mb-4">
+          <p class="text-sm text-gray-300 mb-4">
             Join this browser to the NalamDesk Server. Ask an admin for a join code
             (Settings, or <code>nalamdesk-server join-code</code>).
-          </p>
-          <p *ngIf="clinic" class="text-sm text-gray-300 mb-4">
-            This browser hasn't been used with {{ clinic.name }} before. Ask your clinic's admin for a join code
-            (Settings, Computers). You only do this once per browser.
           </p>
           <div class="mb-4">
             <label class="block text-gray-400 text-sm font-bold mb-2" for="joinCode">Join code</label>
@@ -192,8 +184,6 @@ export class LoginComponent implements OnInit {
   deviceLabel = '';
   /** Signed in with access to several facilities: pick one before going in (#211). */
   choosingFacility = false;
-  /** Hosted NalamDesk: the clinic this page was opened for. */
-  get clinic() { return this.server?.hostedClinic ?? null; }
   selectedFacilityId: number | null = null;
 
   constructor(

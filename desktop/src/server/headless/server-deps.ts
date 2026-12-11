@@ -1,5 +1,5 @@
 // What `nalamdesk-server` runs on: the real vault, database and API server.
-// Shared by the CLI (main.ts) and hosted mode (../hosted/main.ts).
+// Used by the CLI (main.ts).
 import { DatabaseService } from '../../main/services/DatabaseService';
 import { ProvisioningService } from '../../main/services/ProvisioningService';
 import { SecurityService } from '../../main/services/SecurityService';

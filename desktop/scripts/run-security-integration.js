@@ -11,8 +11,6 @@ const result = spawnSync(electron, [
     'src/main/services/SecurityService.integration.spec.ts',
     'src/main/services/CredentialRotationService.integration.spec.ts',
     'src/main/services/BackupService.integration.spec.ts',
-    'src/server/hosted/vault-stream.integration.spec.ts',
-    'src/server/hosted/provision.integration.spec.ts',
     '--reporter=default'
 ], {
     cwd: process.cwd(),

@@ -121,6 +121,38 @@ jobs:
         env:
           CDK_DEFAULT_ACCOUNT: '123456789012'
 
+  # Hosted clinics (cloud/clinics): typecheck, stack assertions, host script tests, synth.
+  clinics-check:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./cloud/clinics
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloud/clinics/package-lock.json
+
+      - name: Install Dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run Unit Tests
+        run: npm test
+
+      - name: Synth Clinics stack
+        run: npm run synth -- -c zoneName=example.in -c amiId=ami-0123456789abcdef0
+        env:
+          CDK_DEFAULT_ACCOUNT: '123456789012'
+
   build-check:
     if: ${{ true }}
     # matrix.os stays the logical OS name; the step conditions below use it.
