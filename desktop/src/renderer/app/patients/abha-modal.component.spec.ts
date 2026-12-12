@@ -3,7 +3,9 @@
  */
 import '@angular/compiler';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { TestBed } from '@angular/core/testing';
 import { AbhaModalComponent } from './abha-modal.component';
+import { DataService } from '../services/api.service';
 
 describe('AbhaModalComponent', () => {
     let component: AbhaModalComponent;
@@ -83,7 +85,28 @@ describe('AbhaModalComponent', () => {
         });
         component.step = 'enroll';
         component.identifier = '123412341234';
+        component.mobile = '98765 43210';
+        component.patientId = 7;
+        component.patientName = 'Asha';
+        component.workerName = 'Dr Rao';
+
+        // Nothing leaves until the terms, every required declaration and both confirmations are in.
         await component.requestOtp();
+        expect(mockDataService.invoke).not.toHaveBeenCalled();
+        expect(component.beneficiaryConfirmation).toContain('I, Asha,');
+        expect(component.workerConfirmation).toContain('I, Dr Rao,');
+        agreeToConsent(component);
+        component.consentDeclarations[1] = true;
+        expect(component.consentComplete).toBe(false);
+        component.consentDeclarations[1] = false;
+        expect(component.consentComplete).toBe(true);
+
+        await component.requestOtp();
+        expect(mockDataService.invoke).toHaveBeenCalledWith('abdmAbhaRequestOtp', expect.objectContaining({
+            patientId: 7,
+            mobile: '98765 43210',
+            consent: { termsAgreed: true, declarations: [true, false, true, true, true], workerConfirmed: true, beneficiaryConfirmed: true, beneficiaryName: 'Asha' }
+        }));
         expect(component.step).toBe('otp');
         expect(component.txnId).toBe('mock-txn-1');
 
@@ -165,7 +188,9 @@ describe('AbhaModalComponent', () => {
         expect(component.busy).toBe(false);
 
         mockDataService.invoke.mockRejectedValueOnce(new Error('sms down'));
-        component.identifier = '9999999999';
+        component.identifier = '999999999999';
+        component.mobile = '9876543210';
+        agreeToConsent(component);
         await component.requestOtp();
         expect(component.error).toBe('sms down');
 
@@ -173,6 +198,45 @@ describe('AbhaModalComponent', () => {
         mockDataService.invoke.mockRejectedValueOnce(new Error('login down'));
         await component.requestLoginOtp();
         expect(component.error).toBe('login down');
+    });
+
+    it('says what is missing and keeps Send Code off until consent, Aadhaar and mobile are in (#262, #265)', async () => {
+        component.step = 'enroll';
+        expect(component.enrolMissing).toContain('I agree');
+        agreeToConsent(component);
+        expect(component.enrolMissing).toContain('12-digit Aadhaar');
+        component.identifier = '1234 1234 1234';
+        expect(component.enrolMissing).toContain('10-digit mobile');
+        component.mobile = '12345';
+        expect(component.enrolMissing).toContain('10-digit mobile');
+        await component.requestOtp();
+        expect(mockDataService.invoke).not.toHaveBeenCalled();
+        component.mobile = '+91 98765 43210';
+        expect(component.enrolMissing).toBe('');
+    });
+
+    it('keeps every consent tick outside the scrolling terms box (#262)', async () => {
+        TestBed.configureTestingModule({ imports: [AbhaModalComponent], providers: [{ provide: DataService, useValue: mockDataService }] });
+        const fixture = TestBed.createComponent(AbhaModalComponent);
+        fixture.componentInstance.patientName = 'Asha';
+        fixture.componentInstance.step = 'enroll';
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+        const root: HTMLElement = fixture.nativeElement;
+        const terms = root.querySelector('[data-testid="abha-terms"]')!;
+        const consent = root.querySelector('[data-testid="abha-consent"]')!;
+        expect(terms).toBeTruthy();
+        expect(consent).toBeTruthy();
+        expect(terms.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+        expect(terms.contains(consent)).toBe(false);
+        // I agree + 5 declarations + worker + beneficiary.
+        expect(consent.querySelectorAll('input[type="checkbox"]').length).toBe(1 + component.declarations.length + 2);
+        const send = Array.from(root.querySelectorAll('button')).find(b => b.textContent?.includes('Send Code')) as HTMLButtonElement;
+        expect(send.disabled).toBe(true);
+        expect(root.querySelector('[data-testid="abha-missing"]')?.textContent).toContain('I agree');
+        expect(root.querySelector('[data-testid="abha-mobile"]')).toBeTruthy();
+        TestBed.resetTestingModule();
     });
 
     it('voids verification when the address is edited', () => {
@@ -267,5 +331,30 @@ describe('AbhaModalComponent', () => {
         component.card = null;
         component.downloadCard();
         expect(doc.save).toHaveBeenCalledTimes(2);
+    });
+});
+
+function agreeToConsent(component: AbhaModalComponent): void {
+    component.consentTerms = true;
+    component.consentDeclarations = component.declarations.map((d) => d.required);
+    component.consentWorker = true;
+    component.consentBeneficiary = true;
+}
+
+// With the ticks out of the terms box the dialog is taller than a laptop
+// window; it must scroll, or Send Code ends up off-screen and unreachable.
+describe('AbhaModalComponent layout', () => {
+    it('lets the dialog panel scroll inside the window', () => {
+        const { readFileSync } = require('node:fs') as typeof import('node:fs');
+        const { resolve } = require('node:path') as typeof import('node:path');
+        const source = readFileSync(resolve(__dirname, 'abha-modal.component.ts'), 'utf8');
+        const start = source.indexOf('template: `') + 'template: `'.length;
+        const dom = new DOMParser().parseFromString(source.slice(start, source.indexOf('`', start)), 'text/html');
+        const panel = dom.querySelector('[data-testid="abha-panel"]')!;
+        expect(panel.classList).toContain('max-h-full');
+        expect(panel.classList).toContain('overflow-y-auto');
+        expect(panel.classList).not.toContain('overflow-hidden');
+        // Printing the card is not clipped by the scroll box.
+        expect(source).toMatch(/max-height: none !important;\s*overflow: visible !important;/);
     });
 });

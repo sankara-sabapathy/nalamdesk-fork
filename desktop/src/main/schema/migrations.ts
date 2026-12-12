@@ -2160,6 +2160,17 @@ export const MIGRATIONS = [
                 });
             }
         }
+    },
+    {
+        version: 62,
+        up: (db: any) => {
+            // #264: v47 cleared abdm_mock on the rows it found, but installs
+            // created after it got the v13 column default (1) on their first
+            // settings row, which reads as "an admin forced the mock" and kept
+            // paired computers off ABDM. Clear it once more; an admin who wants
+            // the mock while paired ticks it again in Settings → ABDM.
+            try { db.exec('UPDATE settings SET abdm_mock = NULL WHERE abdm_mock = 1'); } catch (e) { }
+        }
     }
 ];
 

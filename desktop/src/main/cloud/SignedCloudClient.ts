@@ -19,9 +19,13 @@ export type AbdmRelaySend = (method: 'GET' | 'POST', path: string, body?: unknow
 export interface AbdmRequestHeaders {
     'request-id'?: string;
     'x-link-token'?: string;
+    /** The ABHA enrolment transaction, read from this header on GET suggestion. */
+    'transaction_id'?: string;
+    /** The patient's own token (`Bearer <jwt>`) from an ABHA login, for profile and card reads. */
+    'x-token'?: string;
 }
 
-const ABDM_HEADER_NAMES = ['request-id', 'x-link-token'] as const;
+const ABDM_HEADER_NAMES = ['request-id', 'x-link-token', 'transaction_id', 'x-token'] as const;
 
 export interface SigningIdentity {
     deviceId: string;
@@ -59,7 +63,8 @@ function abdmHeaders(headers: AbdmRequestHeaders | undefined): Record<string, st
     const out: Record<string, string> = {};
     for (const name of ABDM_HEADER_NAMES) {
         const value = headers?.[name];
-        if (typeof value === 'string' && /^[\x21-\x7e]{1,2048}$/.test(value)) out[name] = value;
+        // Printable ASCII; the X-token alone carries a space ("Bearer <jwt>").
+        if (typeof value === 'string' && /^[\x21-\x7e](?:[\x20-\x7e]{0,4094}[\x21-\x7e])?$/.test(value)) out[name] = value;
     }
     return out;
 }
@@ -155,6 +160,12 @@ export class SignedCloudClient {
             });
         } catch (error) {
             throw new CloudUnavailableError('network', `Could not reach NalamDesk Cloud: ${(error as Error).message}`);
+        }
+        // ABHA cards come back as an image or PDF: hand those over as base64.
+        const contentType = String(res.headers.get('content-type') || '').split(';')[0]!.trim().toLowerCase();
+        if (/^(image\/|application\/pdf$|application\/octet-stream$)/.test(contentType)) {
+            const bytes = Buffer.from(await res.arrayBuffer());
+            return { status: res.status, body: { contentType, base64: bytes.toString('base64') } };
         }
         const text = await res.text();
         let parsed: any = null;

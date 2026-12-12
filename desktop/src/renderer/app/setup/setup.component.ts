@@ -175,6 +175,13 @@ export function connectErrorMessage(error?: string): string {
             </div>
 
             <div class="space-y-4">
+              <!-- #260: the login is always "admin"; say so before the password is chosen. -->
+              <div>
+                <label class="block text-gray-400 text-sm mb-1" for="setup-admin-username">Username</label>
+                <input id="setup-admin-username" data-testid="setup-admin-username" type="text" [value]="adminUsername" readonly
+                  class="w-full bg-gray-800 border border-gray-600 rounded px-3 py-2 text-gray-300 font-mono cursor-not-allowed">
+                <p class="text-gray-500 text-xs mt-1">You sign in with this username and the password below. It can't be changed.</p>
+              </div>
               <div>
                 <label class="block text-gray-400 text-sm mb-1">Administrator Password</label>
                 <input type="password" [(ngModel)]="password" class="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 text-white">
@@ -249,6 +256,9 @@ export function connectErrorMessage(error?: string): string {
               Setup Complete!
             </h3>
 
+            <p class="text-gray-300 text-sm mb-4" data-testid="setup-done-username">
+              Sign in with username <span class="font-mono font-bold text-white">{{ adminUsername }}</span> and the password you just set.
+            </p>
             <div class="bg-gray-700 p-6 rounded-lg text-center mb-6 border border-gray-600">
                <p class="text-gray-400 text-sm mb-2">YOUR RECOVERY CODE</p>
                <div class="text-2xl font-mono text-white tracking-widest font-bold select-all bg-gray-900 p-4 rounded border border-gray-500">
@@ -280,6 +290,8 @@ export function connectErrorMessage(error?: string): string {
 export class SetupComponent implements OnInit {
   step = 1;
   readonly CONNECT_STEP = 10;
+  /** The built-in administrator login that setup creates (#260). */
+  readonly adminUsername = 'admin';
 
   // Client mode (#194)
   readonly canConnectToServer = !!(globalThis as any).electron?.connectToServer;
@@ -480,7 +492,7 @@ export class SetupComponent implements OnInit {
     // OR, since we just made the password, we can auto-login behind the scenes.
 
     // Auto-login attempt
-    const res = await this.authService.login('admin', this.password);
+    const res = await this.authService.login(this.adminUsername, this.password);
     if (res.success) {
       try {
         const acknowledgement = await this.authService.acknowledgeRecoveryCode(this.recoveryCode);

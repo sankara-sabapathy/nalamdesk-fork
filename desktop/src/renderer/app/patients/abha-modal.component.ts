@@ -3,6 +3,9 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { jsPDF } from 'jspdf';
 import { DataService } from '../services/api.service';
+import {
+    ABHA_DECLARATIONS, ABHA_TERMS_TEXT, ABHA_TERMS_TITLE, abhaBeneficiaryConfirmation, abhaWorkerConfirmation
+} from '../../../shared/abha-consent';
 
 type AbhaStep = 'lookup' | 'enroll' | 'otp' | 'card';
 type OtpMode = 'enroll' | 'login';
@@ -29,6 +32,8 @@ type OtpMode = 'enroll' | 'login';
                 box-shadow: none !important;
                 max-width: 100% !important;
                 border: none !important;
+                max-height: none !important;
+                overflow: visible !important;
             }
             .print-scope-abha .no-print {
                 display: none !important;
@@ -38,7 +43,7 @@ type OtpMode = 'enroll' | 'login';
     template: `
     <div class="fixed inset-0 z-50 flex items-center justify-center p-4 print-scope-abha" role="dialog" aria-modal="true" aria-label="Link health ID">
       <div class="fixed inset-0 bg-black/50 no-print" (click)="close.emit()"></div>
-      <div class="relative bg-white rounded-lg w-full max-w-md shadow-lg border border-gray-200 overflow-hidden">
+      <div class="relative bg-white rounded-lg w-full max-w-md max-h-full overflow-y-auto shadow-lg border border-gray-200" data-testid="abha-panel">
         <div class="px-6 py-4 border-b bg-gray-50 flex justify-between items-center no-print">
           <div>
             <h3 class="text-lg font-bold text-gray-800">Health ID (ABHA)</h3>
@@ -80,11 +85,38 @@ type OtpMode = 'enroll' | 'login';
 
           <!-- Step 2: enrollment details -->
           <div *ngIf="step === 'enroll'">
+            <!-- ABHA consent (CRT_ABHA_102): shown word for word; nothing is sent until every box is in. -->
+            <!-- Only the long terms text scrolls; every box to tick stays in view (#262). -->
+            <div class="border rounded p-3 mb-2 bg-gray-50 text-xs text-gray-700 max-h-40 overflow-y-auto" data-testid="abha-terms">
+              <p class="font-semibold text-gray-900 mb-1">{{ termsTitle }}</p>
+              <p class="whitespace-pre-line">{{ termsText }}</p>
+            </div>
+            <div class="mb-3 text-xs text-gray-700" data-testid="abha-consent">
+              <label class="flex items-start gap-2 mb-3 font-medium text-gray-900">
+                <input type="checkbox" [(ngModel)]="consentTerms" class="mt-0.5"> <span>I agree</span>
+              </label>
+              <p class="font-semibold text-gray-900 mb-1">I hereby declare that:</p>
+              <label *ngFor="let d of declarations; let i = index" class="flex items-start gap-2 mb-2">
+                <input type="checkbox" [(ngModel)]="consentDeclarations[i]" [disabled]="!d.required" class="mt-0.5">
+                <span [class.text-gray-400]="!d.required">{{ d.text }}<em *ngIf="!d.required"> (not offered here: creation with Aadhaar only)</em></span>
+              </label>
+              <label class="flex items-start gap-2 mb-2 ml-4">
+                <input type="checkbox" [(ngModel)]="consentWorker" class="mt-0.5"> <span>{{ workerConfirmation }}</span>
+              </label>
+              <label class="flex items-start gap-2 ml-4">
+                <input type="checkbox" [(ngModel)]="consentBeneficiary" class="mt-0.5"> <span>{{ beneficiaryConfirmation }}</span>
+              </label>
+            </div>
             <label class="block text-sm font-medium text-gray-700 mb-1">Aadhaar number</label>
             <input [(ngModel)]="identifier" placeholder="12-digit Aadhaar number"
                 inputmode="numeric" class="w-full border p-2 rounded text-sm outline-none focus:ring-2 focus:ring-blue-500 font-mono">
+            <label class="block text-sm font-medium text-gray-700 mb-1 mt-3">Mobile number <span class="text-red-600">*</span></label>
+            <input [(ngModel)]="mobile" placeholder="10-digit mobile number" maxlength="14" data-testid="abha-mobile"
+                inputmode="numeric" class="w-full border p-2 rounded text-sm outline-none focus:ring-2 focus:ring-blue-500 font-mono">
+            <p class="text-xs text-gray-500 mt-1">ABDM needs it to create the ABHA. Use the mobile linked to the patient's Aadhaar.</p>
+            <p *ngIf="enrolMissing" class="text-xs text-amber-700 mt-2" data-testid="abha-missing">{{ enrolMissing }}</p>
             <div class="mt-3 flex gap-2">
-              <button (click)="requestOtp()" [disabled]="busy || !identifier.trim()" class="btn btn-primary btn-sm flex-1">
+              <button (click)="requestOtp()" [disabled]="busy || !!enrolMissing" class="btn btn-primary btn-sm flex-1">
                 {{ busy ? 'Sending...' : 'Send Code' }}
               </button>
               <button (click)="step = 'lookup'" class="btn btn-ghost btn-sm">Back</button>
@@ -133,6 +165,8 @@ type OtpMode = 'enroll' | 'login';
 export class AbhaModalComponent {
     @Input() patientId: number | null = null;
     @Input() patientName = '';
+    /** The logged-in desk user, named in the healthcare worker's confirmation. */
+    @Input() workerName = '';
     @Output() close = new EventEmitter<void>();
     @Output() linked = new EventEmitter<{ abhaAddress: string; abhaName: string }>();
 
@@ -145,6 +179,14 @@ export class AbhaModalComponent {
     foundName = '';
     lookupMiss = false;
     identifier = '';
+    mobile = '';
+    readonly termsTitle = ABHA_TERMS_TITLE;
+    readonly termsText = ABHA_TERMS_TEXT;
+    readonly declarations = ABHA_DECLARATIONS;
+    consentTerms = false;
+    consentDeclarations: boolean[] = ABHA_DECLARATIONS.map(() => false);
+    consentWorker = false;
+    consentBeneficiary = false;
     txnId = '';
     otp = '';
     otpMode: OtpMode = 'enroll';
@@ -152,6 +194,19 @@ export class AbhaModalComponent {
     card: { abhaAddress: string; name: string; gender?: string; dateOfBirth?: string; imageBase64?: string; mimeType?: string } | null = null;
 
     constructor(private dataService: DataService) { }
+
+    get workerConfirmation(): string {
+        return abhaWorkerConfirmation(this.workerName);
+    }
+
+    get beneficiaryConfirmation(): string {
+        return abhaBeneficiaryConfirmation(this.patientName);
+    }
+
+    get consentComplete(): boolean {
+        return this.consentTerms && this.consentWorker && this.consentBeneficiary
+            && ABHA_DECLARATIONS.every((d, i) => !!this.consentDeclarations[i] === d.required);
+    }
 
     async lookup(): Promise<void> {
         if (this.busy || !this.address.trim()) return;
@@ -187,14 +242,31 @@ export class AbhaModalComponent {
         }
     }
 
+    /** What still stops Send Code, in words; empty when the request can go. */
+    get enrolMissing(): string {
+        if (!this.consentComplete) return 'Tick "I agree", the required declarations and both confirmations above.';
+        if (this.identifier.replace(/\D/g, '').length !== 12) return 'Enter the 12-digit Aadhaar number.';
+        if (this.mobile.replace(/\D/g, '').slice(-10).length !== 10) return 'Enter a 10-digit mobile number.';
+        return '';
+    }
+
     async requestOtp(): Promise<void> {
-        if (this.busy || !this.identifier.trim()) return;
+        if (this.busy || this.enrolMissing) return;
         this.busy = true;
         this.error = '';
         try {
             const result = await this.dataService.invoke<any>('abdmAbhaRequestOtp', {
                 via: 'aadhaar',
-                identifier: this.identifier.trim()
+                identifier: this.identifier.trim(),
+                mobile: this.mobile.trim(),
+                patientId: this.patientId,
+                consent: {
+                    termsAgreed: this.consentTerms,
+                    declarations: ABHA_DECLARATIONS.map((_, i) => !!this.consentDeclarations[i]),
+                    workerConfirmed: this.consentWorker,
+                    beneficiaryConfirmed: this.consentBeneficiary,
+                    beneficiaryName: this.patientName
+                }
             });
             this.txnId = result?.txnId || '';
             this.otp = '';

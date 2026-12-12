@@ -856,7 +856,9 @@ export class DatabaseService {
     /** The organisation row is a singleton created on first save. */
     private ensureSettingsRow() {
         const row = this.db.prepare('SELECT COUNT(*) AS n FROM settings').get() as any;
-        if (!Number(row?.n)) this.db.prepare('INSERT INTO settings DEFAULT VALUES').run();
+        // abdm_mock is written NULL explicitly: its column default (1, from v13)
+        // would otherwise pin a new install to the mock gateway after pairing (#264).
+        if (!Number(row?.n)) this.db.prepare('INSERT INTO settings (abdm_mock) VALUES (NULL)').run();
     }
 
     // Dedicated writer for the keychain-protected HIU private key: plaintext
@@ -866,7 +868,7 @@ export class DatabaseService {
         if (existing) {
             this.db.prepare('UPDATE settings SET abdm_hiu_private_protected = ?').run(protectedValue);
         } else {
-            this.db.prepare('INSERT INTO settings(abdm_hiu_private_protected) VALUES(?)').run(protectedValue);
+            this.db.prepare('INSERT INTO settings(abdm_hiu_private_protected, abdm_mock) VALUES(?, NULL)').run(protectedValue);
         }
     }
 
@@ -882,8 +884,8 @@ export class DatabaseService {
                 this.db.prepare(`UPDATE settings
                     SET abdm_hiu_private_protected = ?, abdm_hiu_public_key = ?`).run(protectedPrivate, publicKey);
             } else {
-                this.db.prepare(`INSERT INTO settings(abdm_hiu_private_protected, abdm_hiu_public_key)
-                    VALUES(?, ?)`).run(protectedPrivate, publicKey);
+                this.db.prepare(`INSERT INTO settings(abdm_hiu_private_protected, abdm_hiu_public_key, abdm_mock)
+                    VALUES(?, ?, NULL)`).run(protectedPrivate, publicKey);
             }
         });
         return (save as any).immediate ? (save as any).immediate() : (save as any)();

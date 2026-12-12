@@ -12906,6 +12906,10 @@ html:has(.drawer-toggle:checked) {
   margin-left: 0.5rem;
 }
 
+.ml-4 {
+  margin-left: 1rem;
+}
+
 .ml-auto {
   margin-left: auto;
 }
@@ -13109,6 +13113,10 @@ html:has(.drawer-toggle:checked) {
   max-height: 8rem;
 }
 
+.max-h-40 {
+  max-height: 10rem;
+}
+
 .max-h-44 {
   max-height: 11rem;
 }
@@ -13151,6 +13159,10 @@ html:has(.drawer-toggle:checked) {
 
 .max-h-\[calc\(100vh-280px\)\] {
   max-height: calc(100vh - 280px);
+}
+
+.max-h-full {
+  max-height: 100%;
 }
 
 .min-h-0 {
