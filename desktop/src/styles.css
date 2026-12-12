@@ -13113,6 +13113,10 @@ html:has(.drawer-toggle:checked) {
   max-height: 8rem;
 }
 
+.max-h-40 {
+  max-height: 10rem;
+}
+
 .max-h-44 {
   max-height: 11rem;
 }

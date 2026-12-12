@@ -64,7 +64,7 @@ describe('AbdmAbhaService (mock gateway)', () => {
     it('runs the mock enrollment round trip with any 6-digit code, and never calls the relay', async () => {
         const relay = mockRelay();
         const svc = new AbdmAbhaService({ relay });
-        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
+        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '9876543210', consent: CONSENT });
         expect(started.txnId.startsWith('mock-txn-')).toBe(true);
         expect(started.mock).toBe(true);
         expect(started.hint).toContain('6-digit');
@@ -159,6 +159,33 @@ describe('AbdmAbhaService (through the relay)', () => {
         const svc = new AbdmAbhaService({ relay });
         await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '12345', consent: CONSENT })).rejects.toThrow('10 digits');
         expect(relay.send).not.toHaveBeenCalled();
+    });
+
+    it('requires the enrolment mobile before the Aadhaar OTP is spent (#265)', async () => {
+        const relay = liveRelay();
+        const svc = new AbdmAbhaService({ relay });
+        for (const mobile of [undefined, '', '   ']) {
+            await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile, consent: CONSENT } as any))
+                .rejects.toThrow('ABDM needs it to create the ABHA');
+        }
+        expect(relay.send).not.toHaveBeenCalled();
+    });
+
+    it('always sends the mobile on enrol/byAadhaar, and refuses a transaction whose mobile was lost (#265)', async () => {
+        const relay = liveRelay({
+            '/v3/enrollment/request/otp': { txnId: 'live-txn-2' },
+            '/v3/enrollment/enrol/byAadhaar': { authResult: 'success', ABHAProfile: { phrAddress: ['real@sbx'], firstName: 'Real' } }
+        });
+        const svc = new AbdmAbhaService({ relay });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '98765 43210', consent: CONSENT });
+        await svc.confirmEnrollmentOtp('live-txn-2', '482916');
+        const enrol = relay.send.mock.calls.find((c: any[]) => c[2] === '/v3/enrollment/enrol/byAadhaar')! as any[];
+        expect(enrol[3].authData.otp.mobile).toBe('9876543210');
+
+        // A transaction this process never started (e.g. after a restart) has no mobile.
+        const calls = relay.send.mock.calls.length;
+        await expect(svc.confirmEnrollmentOtp('unknown-txn', '482916')).rejects.toThrow('request a new code');
+        expect(relay.send.mock.calls.length).toBe(calls);
     });
 
     it('verifies mobile updates through v3 auth/byAbdm with mobile-verify scope', async () => {
@@ -302,22 +329,22 @@ describe('AbdmAbhaService (through the relay)', () => {
         const svc = new AbdmAbhaService({ relay, nowMs: () => now });
         const certCalls = () => relay.send.mock.calls.filter((call) => call[2] === '/v3/profile/public/certificate').length;
 
-        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
-        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '9876543210', consent: CONSENT });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '9876543210', consent: CONSENT });
         expect(certCalls()).toBe(1);
 
         svc.invalidateCert();
-        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '9876543210', consent: CONSENT });
         expect(certCalls()).toBe(2);
 
         now += 25 * 60 * 60 * 1000;
-        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
+        await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '9876543210', consent: CONSENT });
         expect(certCalls()).toBe(3);
     });
 
     it('fails plainly when the certificate is unusable', async () => {
         const svc = new AbdmAbhaService({ relay: liveRelay({}, { publicKey: 'nope' }) });
-        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT })).rejects.toThrow('usable public key');
+        await expect(svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '9876543210', consent: CONSENT })).rejects.toThrow('usable public key');
     });
 
     it('decides mock or relay once per operation, so pairing mid-flight never sends plaintext', async () => {
@@ -325,7 +352,7 @@ describe('AbdmAbhaService (through the relay)', () => {
         relay.isMockMode.mockReturnValueOnce(true);
         const svc = new AbdmAbhaService({ relay });
 
-        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', consent: CONSENT });
+        const started = await svc.requestEnrollmentOtp({ via: 'aadhaar', identifier: '123412341234', mobile: '9876543210', consent: CONSENT });
 
         expect(started.mock).toBe(true);
         expect(relay.send).not.toHaveBeenCalled();
