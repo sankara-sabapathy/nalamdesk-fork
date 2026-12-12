@@ -32,6 +32,8 @@ type OtpMode = 'enroll' | 'login';
                 box-shadow: none !important;
                 max-width: 100% !important;
                 border: none !important;
+                max-height: none !important;
+                overflow: visible !important;
             }
             .print-scope-abha .no-print {
                 display: none !important;
@@ -41,7 +43,7 @@ type OtpMode = 'enroll' | 'login';
     template: `
     <div class="fixed inset-0 z-50 flex items-center justify-center p-4 print-scope-abha" role="dialog" aria-modal="true" aria-label="Link health ID">
       <div class="fixed inset-0 bg-black/50 no-print" (click)="close.emit()"></div>
-      <div class="relative bg-white rounded-lg w-full max-w-md shadow-lg border border-gray-200 overflow-hidden">
+      <div class="relative bg-white rounded-lg w-full max-w-md max-h-full overflow-y-auto shadow-lg border border-gray-200" data-testid="abha-panel">
         <div class="px-6 py-4 border-b bg-gray-50 flex justify-between items-center no-print">
           <div>
             <h3 class="text-lg font-bold text-gray-800">Health ID (ABHA)</h3>

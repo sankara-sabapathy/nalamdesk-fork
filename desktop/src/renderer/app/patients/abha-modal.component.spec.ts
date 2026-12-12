@@ -340,3 +340,21 @@ function agreeToConsent(component: AbhaModalComponent): void {
     component.consentWorker = true;
     component.consentBeneficiary = true;
 }
+
+// With the ticks out of the terms box the dialog is taller than a laptop
+// window; it must scroll, or Send Code ends up off-screen and unreachable.
+describe('AbhaModalComponent layout', () => {
+    it('lets the dialog panel scroll inside the window', () => {
+        const { readFileSync } = require('node:fs') as typeof import('node:fs');
+        const { resolve } = require('node:path') as typeof import('node:path');
+        const source = readFileSync(resolve(__dirname, 'abha-modal.component.ts'), 'utf8');
+        const start = source.indexOf('template: `') + 'template: `'.length;
+        const dom = new DOMParser().parseFromString(source.slice(start, source.indexOf('`', start)), 'text/html');
+        const panel = dom.querySelector('[data-testid="abha-panel"]')!;
+        expect(panel.classList).toContain('max-h-full');
+        expect(panel.classList).toContain('overflow-y-auto');
+        expect(panel.classList).not.toContain('overflow-hidden');
+        // Printing the card is not clipped by the scroll box.
+        expect(source).toMatch(/max-height: none !important;\s*overflow: visible !important;/);
+    });
+});
