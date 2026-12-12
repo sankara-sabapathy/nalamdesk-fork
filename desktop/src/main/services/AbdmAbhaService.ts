@@ -229,9 +229,12 @@ export class AbdmAbhaService {
         }
         // Nothing about the Aadhaar number leaves this computer before consent.
         assertAbhaConsent(request?.consent);
+        // ABDM v3 enrol/byAadhaar refuses a request without authData.otp.mobile
+        // ("Invalid Mobile Number", seen live in #152), so it is required here,
+        // before the Aadhaar OTP is spent (#265).
         const mobile = String(request?.mobile || '').replace(/\D/g, '').slice(-10);
-        if (request?.mobile && mobile.length !== 10) {
-            throw new Error('Mobile number must be 10 digits.');
+        if (mobile.length !== 10) {
+            throw new Error('Mobile number must be 10 digits. ABDM needs it to create the ABHA.');
         }
         // Live identifiers travel RSA-encrypted; mock traffic stays plaintext.
         // The session is resolved once so the decision and the request agree.
@@ -245,7 +248,7 @@ export class AbdmAbhaService {
         }, 'POST', snapshot);
         const txnId = String(json?.txnId || json?.txn_id || '');
         if (!txnId) throw new Error('ABDM enrollment did not return a transaction.');
-        if (mobile) this.enrolMobiles.set(txnId, mobile);
+        this.enrolMobiles.set(txnId, mobile);
         return mock ? { txnId, mock, hint: MOCK_OTP_HINT } : { txnId, mock };
     }
 
@@ -264,10 +267,15 @@ export class AbdmAbhaService {
         const snapshot = this.resolveSnapshot();
         const otpValue = await this.sealed(code, snapshot);
         const mobile = this.enrolMobiles.get(txnId);
+        if (via === 'byAadhaar' && !mobile) {
+            // The mobile lives with the transaction in memory; after a restart it
+            // is gone, and ABDM would refuse the request anyway.
+            throw new Error('This code was requested before NalamDesk restarted. Go back and request a new code.');
+        }
         const body = via === 'byAbdm'
             ? { scope: ['abha-enrol', 'mobile-verify'], authData: { authMethods: ['otp'], otp: { txnId, otpValue } } }
             : {
-                authData: { authMethods: ['otp'], otp: { txnId, otpValue, ...(mobile ? { mobile } : {}) } },
+                authData: { authMethods: ['otp'], otp: { txnId, otpValue, mobile } },
                 consent: { ...ABHA_ENROL_CONSENT }
             };
         const path = via === 'byAbdm' ? PATHS.enrolAuthByAbdm : PATHS.enrolByAadhaar;

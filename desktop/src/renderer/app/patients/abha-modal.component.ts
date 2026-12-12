@@ -84,9 +84,12 @@ type OtpMode = 'enroll' | 'login';
           <!-- Step 2: enrollment details -->
           <div *ngIf="step === 'enroll'">
             <!-- ABHA consent (CRT_ABHA_102): shown word for word; nothing is sent until every box is in. -->
-            <div class="border rounded p-3 mb-3 bg-gray-50 text-xs text-gray-700 max-h-64 overflow-y-auto" data-testid="abha-consent">
+            <!-- Only the long terms text scrolls; every box to tick stays in view (#262). -->
+            <div class="border rounded p-3 mb-2 bg-gray-50 text-xs text-gray-700 max-h-40 overflow-y-auto" data-testid="abha-terms">
               <p class="font-semibold text-gray-900 mb-1">{{ termsTitle }}</p>
-              <p class="mb-2 whitespace-pre-line">{{ termsText }}</p>
+              <p class="whitespace-pre-line">{{ termsText }}</p>
+            </div>
+            <div class="mb-3 text-xs text-gray-700" data-testid="abha-consent">
               <label class="flex items-start gap-2 mb-3 font-medium text-gray-900">
                 <input type="checkbox" [(ngModel)]="consentTerms" class="mt-0.5"> <span>I agree</span>
               </label>
@@ -105,11 +108,13 @@ type OtpMode = 'enroll' | 'login';
             <label class="block text-sm font-medium text-gray-700 mb-1">Aadhaar number</label>
             <input [(ngModel)]="identifier" placeholder="12-digit Aadhaar number"
                 inputmode="numeric" class="w-full border p-2 rounded text-sm outline-none focus:ring-2 focus:ring-blue-500 font-mono">
-            <label class="block text-sm font-medium text-gray-700 mb-1 mt-3">Mobile number for ABHA messages</label>
-            <input [(ngModel)]="mobile" placeholder="10-digit mobile number" maxlength="14"
+            <label class="block text-sm font-medium text-gray-700 mb-1 mt-3">Mobile number <span class="text-red-600">*</span></label>
+            <input [(ngModel)]="mobile" placeholder="10-digit mobile number" maxlength="14" data-testid="abha-mobile"
                 inputmode="numeric" class="w-full border p-2 rounded text-sm outline-none focus:ring-2 focus:ring-blue-500 font-mono">
+            <p class="text-xs text-gray-500 mt-1">ABDM needs it to create the ABHA. Use the mobile linked to the patient's Aadhaar.</p>
+            <p *ngIf="enrolMissing" class="text-xs text-amber-700 mt-2" data-testid="abha-missing">{{ enrolMissing }}</p>
             <div class="mt-3 flex gap-2">
-              <button (click)="requestOtp()" [disabled]="busy || !identifier.trim() || !consentComplete" class="btn btn-primary btn-sm flex-1">
+              <button (click)="requestOtp()" [disabled]="busy || !!enrolMissing" class="btn btn-primary btn-sm flex-1">
                 {{ busy ? 'Sending...' : 'Send Code' }}
               </button>
               <button (click)="step = 'lookup'" class="btn btn-ghost btn-sm">Back</button>
@@ -235,15 +240,23 @@ export class AbhaModalComponent {
         }
     }
 
+    /** What still stops Send Code, in words; empty when the request can go. */
+    get enrolMissing(): string {
+        if (!this.consentComplete) return 'Tick "I agree", the required declarations and both confirmations above.';
+        if (this.identifier.replace(/\D/g, '').length !== 12) return 'Enter the 12-digit Aadhaar number.';
+        if (this.mobile.replace(/\D/g, '').slice(-10).length !== 10) return 'Enter a 10-digit mobile number.';
+        return '';
+    }
+
     async requestOtp(): Promise<void> {
-        if (this.busy || !this.identifier.trim() || !this.consentComplete) return;
+        if (this.busy || this.enrolMissing) return;
         this.busy = true;
         this.error = '';
         try {
             const result = await this.dataService.invoke<any>('abdmAbhaRequestOtp', {
                 via: 'aadhaar',
                 identifier: this.identifier.trim(),
-                ...(this.mobile.trim() ? { mobile: this.mobile.trim() } : {}),
+                mobile: this.mobile.trim(),
                 patientId: this.patientId,
                 consent: {
                     termsAgreed: this.consentTerms,
