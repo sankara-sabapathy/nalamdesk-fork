@@ -1000,6 +1000,7 @@ import { LabResultsPanelComponent } from '../lab-results/lab-results-panel.compo
       <!-- Health ID (ABHA) modal: strictly voluntary, opened only from the profile card -->
       <app-abha-modal *ngIf="showAbhaModal"
           [patientId]="patientId" [patientName]="patient?.name"
+          [workerName]="currentUser?.name || currentUser?.username || ''"
           (close)="showAbhaModal = false"
           (linked)="onAbhaLinked($event)">
       </app-abha-modal>
