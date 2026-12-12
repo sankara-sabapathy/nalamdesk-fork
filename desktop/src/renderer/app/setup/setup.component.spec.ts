@@ -3,7 +3,12 @@
  */
 import '@angular/compiler';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import { Router } from '@angular/router';
 import { SetupComponent } from './setup.component';
+import { AuthService } from '../services/auth.service';
+import { DialogService } from '../shared/services/dialog.service';
+import { ToastService } from '../shared/services/toast.service';
 
 vi.mock('jspdf', () => ({ jsPDF: vi.fn() }));
 
@@ -21,6 +26,40 @@ describe('SetupComponent recovery acknowledgement', () => {
         component = new SetupComponent(authService as any, router as any, { run: (fn: () => void) => fn() } as any);
         component.password = 'admin-password';
         component.recoveryCode = 'AAAA-BBBB-CCCC-DDDD';
+    });
+
+    it('signs in with the same admin username the screens show (#260)', async () => {
+        authService.acknowledgeRecoveryCode.mockResolvedValue({ success: true });
+        await component.goToDashboard();
+        expect(authService.login).toHaveBeenCalledWith('admin', 'admin-password');
+        expect(component.adminUsername).toBe('admin');
+    });
+
+    it('shows the admin username, read-only, on the password step and when setup finishes (#260)', async () => {
+        TestBed.configureTestingModule({
+            imports: [SetupComponent],
+            providers: [
+                { provide: AuthService, useValue: authService },
+                { provide: Router, useValue: router },
+                { provide: DialogService, useValue: { open: vi.fn() } },
+                { provide: ToastService, useValue: { show: vi.fn(), success: vi.fn(), error: vi.fn() } }
+            ]
+        });
+        const fixture = TestBed.createComponent(SetupComponent);
+        fixture.componentInstance.step = 2;
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+        const field = fixture.nativeElement.querySelector('[data-testid="setup-admin-username"]') as HTMLInputElement;
+        expect(field).toBeTruthy();
+        expect(field.value).toBe('admin');
+        expect(field.readOnly).toBe(true);
+
+        fixture.componentInstance.step = 4;
+        fixture.componentInstance.recoveryCode = 'AAAA-BBBB';
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('[data-testid="setup-done-username"]')?.textContent).toContain('admin');
+        TestBed.resetTestingModule();
     });
 
     it('stays on setup when recovery acknowledgement fails', async () => {

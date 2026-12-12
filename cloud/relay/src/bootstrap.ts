@@ -132,9 +132,10 @@ export function buildServerApp(env: NodeJS.ProcessEnv, adapters: Adapters): { ap
         abhaBaseUrl: env.ABDM_ABHA_BASE_URL,
         gatewayCertsUrl: env.ABDM_GATEWAY_CERTS_URL
     });
+    const session = new GatewaySession(config, adapters.credentials!);
     const app = createRelayApp({
         env: config,
-        session: new GatewaySession(config, adapters.credentials!),
+        session,
         devices: adapters.devices!,
         facilities: adapters.facilities!,
         mailbox: adapters.mailbox!,
@@ -143,7 +144,8 @@ export function buildServerApp(env: NodeJS.ProcessEnv, adapters: Adapters): { ap
         inbox: adapters.inbox,
         verifyGatewayJwt: createGatewayJwtVerifier({
             certsUrl: config.gatewayCertsUrl,
-            issuer: env.ABDM_GATEWAY_ISSUER || undefined
+            issuer: env.ABDM_GATEWAY_ISSUER || undefined,
+            authorize: { token: () => session.token(), invalidate: () => session.invalidate() }
         })
     });
     return { app, missing };
