@@ -34,4 +34,30 @@ describe('SignedCloudClient ABDM headers', () => {
         const headers = (fetchFn.mock.calls[0] as any)[1].headers as Record<string, string>;
         expect(headers['request-id']).toBeUndefined();
     });
+
+    it('passes on the ABHA transaction and patient token headers', async () => {
+        const { cloud, fetchFn } = client();
+        await cloud.signed('relay', 'GET', '/abdm/abha/v3/profile/account/abha-card', undefined, {
+            headers: { 'transaction_id': 'txn-1', 'x-token': 'Bearer a.b.c' }
+        });
+        const headers = (fetchFn.mock.calls[0] as any)[1].headers as Record<string, string>;
+        expect(headers['transaction_id']).toBe('txn-1');
+        expect(headers['x-token']).toBe('Bearer a.b.c');
+    });
+
+    it('drops a header value with leading or trailing spaces', async () => {
+        const { cloud, fetchFn } = client();
+        await cloud.signed('relay', 'GET', '/abdm/abha/v3/profile/account', undefined, { headers: { 'x-token': ' Bearer a ' } });
+        const headers = (fetchFn.mock.calls[0] as any)[1].headers as Record<string, string>;
+        expect(headers['x-token']).toBeUndefined();
+    });
+});
+
+describe('SignedCloudClient binary answers', () => {
+    it('returns an image or PDF body as base64 with its content type', async () => {
+        const { cloud, fetchFn } = client();
+        fetchFn.mockResolvedValueOnce(new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { 'content-type': 'image/png' } }));
+        const res = await cloud.signed('relay', 'GET', '/abdm/abha/v3/profile/account/abha-card', undefined, {});
+        expect(res).toEqual({ status: 200, body: { contentType: 'image/png', base64: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64') } });
+    });
 });

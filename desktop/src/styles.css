@@ -12906,6 +12906,10 @@ html:has(.drawer-toggle:checked) {
   margin-left: 0.5rem;
 }
 
+.ml-4 {
+  margin-left: 1rem;
+}
+
 .ml-auto {
   margin-left: auto;
 }
