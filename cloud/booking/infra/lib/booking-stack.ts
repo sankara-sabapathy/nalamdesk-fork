@@ -307,6 +307,8 @@ export class BookingStack extends cdk.Stack {
             comment: `NalamBook, NalamDesk online booking (${stage})`,
             domainNames: [bookingDomain],
             certificate: acm.Certificate.fromCertificateArn(this, 'Certificate', core('booking-certificate-arn')),
+            // Per-IP rate rules, /api/book included, from cloud/core (edge-stack.ts).
+            webAclId: core('booking-web-acl-arn'),
             defaultRootObject: 'index.html',
             httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
             priceClass: cloudfront.PriceClass.PRICE_CLASS_200,

@@ -18,3 +18,9 @@ npm run deploy -- -c zoneName=<zone> -c budgetEmail=<address> [-c stage=producti
 If the zone is created here, point the domain's NS records at it before the certificates
 can validate. The parameter names are mirrored in `cloud/relay/infra/contract.ts` and
 `cloud/booking/infra/lib/contract.ts`. Confirm the alarm's SNS email subscription after the first deploy.
+
+## WAF and the CloudFront flat-rate plan
+
+`CoreEdgeStack` creates two CloudFront-scope WAF web ACLs in us-east-1, one for the ABDM bridge and one for the booking site, made only of per-IP rate rules (`BRIDGE_RATE_RULES` and `BOOKING_RATE_RULES` in `lib/edge-stack.ts`). It publishes their ARNs as `bridge-web-acl-arn` and `booking-web-acl-arn`, and the relay and booking stacks attach them to their distributions. Deploy Core before relay and booking.
+
+On pay-as-you-go pricing, each web ACL costs about USD 5 a month plus USD 1 per rule and USD 0.60 per million requests. CloudFront's Free flat-rate plan (USD 0, 1M requests and 100 GB a month) covers those charges, and blocked attacks and requests that WAF blocks don't count against it. CloudFormation has no resource for the plan, so after the first deploy, for each distribution: open the CloudFront console, choose the distribution, then **Manage plan**, and pick **Free**. The ACLs keep to the plan's limits: at most 5 rules each, and no rule groups.

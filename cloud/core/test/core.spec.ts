@@ -1,7 +1,7 @@
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
-import { CoreEdgeStack } from '../lib/edge-stack.js';
+import { BOOKING_RATE_RULES, BRIDGE_RATE_RULES, CoreEdgeStack } from '../lib/edge-stack.js';
 import { CoreStack } from '../lib/core-stack.js';
 
 function synth() {
@@ -16,6 +16,7 @@ function synth() {
         stage: 'sandbox', zone: edge.zone,
         bridgeDomain: 'abdm-sandbox.example.in', bridgeCertificate: edge.bridgeCertificate,
         bookingDomain: 'book-sandbox.example.in', bookingCertificate: edge.bookingCertificate,
+        bridgeWebAclArn: edge.bridgeWebAclArn, bookingWebAclArn: edge.bookingWebAclArn,
         budgetEmail: 'ops@example.in'
     });
     return { edge: Template.fromStack(edge), core: Template.fromStack(core) };
@@ -28,6 +29,59 @@ describe('Core stacks', () => {
         edge.resourceCountIs('AWS::Route53::HostedZone', 1);
         edge.hasResourceProperties('AWS::CertificateManager::Certificate', { DomainName: 'abdm-sandbox.example.in', ValidationMethod: 'DNS' });
         edge.hasResourceProperties('AWS::CertificateManager::Certificate', { DomainName: 'book-sandbox.example.in', ValidationMethod: 'DNS' });
+    });
+
+    it('creates CloudFront-scope web ACLs that fit the Free flat-rate plan: at most 5 rules, no rule groups', () => {
+        const acls = Object.values(edge.findResources('AWS::WAFv2::WebACL')) as any[];
+        expect(acls).toHaveLength(2);
+        for (const acl of acls) {
+            expect(acl.Properties.Scope).toBe('CLOUDFRONT');
+            expect(acl.Properties.DefaultAction).toEqual({ Allow: {} });
+            expect(acl.Properties.Rules.length).toBeLessThanOrEqual(5);
+            for (const rule of acl.Properties.Rules) {
+                expect(Object.keys(rule.Statement)).toEqual(['RateBasedStatement']);
+                expect(rule.Action).toEqual({ Block: {} });
+                expect(rule.Statement.RateBasedStatement).toMatchObject({ AggregateKeyType: 'IP', EvaluationWindowSec: 300 });
+            }
+        }
+    });
+
+    it('limits booking to 10 per IP per 5 minutes on /api/book', () => {
+        edge.hasResourceProperties('AWS::WAFv2::WebACL', {
+            Rules: Match.arrayWith([Match.objectLike({
+                Name: 'book-per-ip',
+                Statement: { RateBasedStatement: Match.objectLike({
+                    Limit: 10,
+                    ScopeDownStatement: { ByteMatchStatement: Match.objectLike({ SearchString: '/api/book', PositionalConstraint: 'STARTS_WITH', FieldToMatch: { UriPath: {} } }) }
+                }) }
+            })])
+        });
+    });
+
+    it('keeps ABDM callbacks out of the per-desktop limit and gives them their own, higher one', () => {
+        const desktop = BRIDGE_RATE_RULES.find((r) => r.name === 'desktop-per-ip')!;
+        const callbacks = BRIDGE_RATE_RULES.find((r) => r.name === 'callbacks-per-ip')!;
+        expect(desktop.except).toBe(true);
+        expect(desktop.paths).toEqual(callbacks.paths);
+        expect(callbacks.paths).toEqual(['/api/v3/', '/hiu/data-push/']);
+        expect(callbacks.limit).toBeGreaterThan(desktop.limit);
+        edge.hasResourceProperties('AWS::WAFv2::WebACL', {
+            Rules: Match.arrayWith([Match.objectLike({
+                Name: 'desktop-per-ip',
+                Statement: { RateBasedStatement: Match.objectLike({
+                    ScopeDownStatement: { NotStatement: { Statement: { OrStatement: { Statements: Match.arrayWith([
+                        Match.objectLike({ ByteMatchStatement: Match.objectLike({ SearchString: '/api/v3/' }) })
+                    ]) } } } }
+                }) }
+            })])
+        });
+        expect(BRIDGE_RATE_RULES.find((r) => r.name === 'pairing-per-ip')!.limit).toBeLessThanOrEqual(20);
+        expect(BOOKING_RATE_RULES.length + BRIDGE_RATE_RULES.length).toBeLessThanOrEqual(10);
+    });
+
+    it('publishes both web ACL ARNs for the relay and booking stacks', () => {
+        core.hasResourceProperties('AWS::SSM::Parameter', { Name: '/nalamdesk/sandbox/core/bridge-web-acl-arn' });
+        core.hasResourceProperties('AWS::SSM::Parameter', { Name: '/nalamdesk/sandbox/core/booking-web-acl-arn' });
     });
 
     it('keeps the device registry with lookups by HIP ID and data push token', () => {

@@ -19,6 +19,8 @@ export type CoreParamName =
     | 'bridge-certificate-arn'
     | 'booking-domain'
     | 'booking-certificate-arn'
+    | 'bridge-web-acl-arn'
+    | 'booking-web-acl-arn'
     | 'ops-user-pool-id'
     | 'ops-client-id'
     | 'ops-auth-domain'

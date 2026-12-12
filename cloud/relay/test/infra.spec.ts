@@ -34,6 +34,12 @@ describe('Relay stack', () => {
         });
     });
 
+    it('puts the Core bridge web ACL in front of the distribution', () => {
+        const dist = Object.values(template.findResources('AWS::CloudFront::Distribution'))[0] as any;
+        const ref = dist.Properties.DistributionConfig.WebACLId.Ref;
+        expect(template.toJSON().Parameters[ref].Default).toBe('/nalamdesk/sandbox/core/bridge-web-acl-arn');
+    });
+
     it('builds the revision from the versioned code bucket on Node 24', () => {
         template.hasResourceProperties('AWS::Lambda::WebFunctionRevision', {
             BuildConfig: {

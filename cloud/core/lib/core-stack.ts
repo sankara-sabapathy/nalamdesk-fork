@@ -23,6 +23,8 @@ export interface CoreStackProps extends StackProps {
     bridgeCertificate: ICertificate;
     bookingDomain: string;
     bookingCertificate: ICertificate;
+    bridgeWebAclArn: string;
+    bookingWebAclArn: string;
     /** Who gets the monthly budget alerts. */
     budgetEmail: string;
     /** Monthly budget in USD; alerts at 80% actual and 100% forecast. */
@@ -267,6 +269,8 @@ export class CoreStack extends Stack {
         publish('bridge-certificate-arn', props.bridgeCertificate.certificateArn);
         publish('booking-domain', props.bookingDomain);
         publish('booking-certificate-arn', props.bookingCertificate.certificateArn);
+        publish('bridge-web-acl-arn', props.bridgeWebAclArn);
+        publish('booking-web-acl-arn', props.bookingWebAclArn);
         publish('ops-user-pool-id', this.opsUserPool.userPoolId);
         publish('ops-client-id', opsClient.userPoolClientId);
         publish('ops-auth-domain', `${opsDomain.domainName}.auth.${this.region}.amazoncognito.com`);

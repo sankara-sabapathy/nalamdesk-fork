@@ -242,6 +242,8 @@ export class RelayStack extends Stack {
             comment: `NalamDesk ABDM bridge (${stage})`,
             domainNames: [bridgeDomain],
             certificate: Certificate.fromCertificateArn(this, 'Certificate', core('bridge-certificate-arn')),
+            // Per-IP rate rules from cloud/core (edge-stack.ts).
+            webAclId: core('bridge-web-acl-arn'),
             minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
             httpVersion: HttpVersion.HTTP2_AND_3,
             priceClass: PriceClass.PRICE_CLASS_200,

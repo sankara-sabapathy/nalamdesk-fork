@@ -8,6 +8,7 @@ export type CoreParamName =
     | 'code-bucket-name'
     | 'hosted-zone-id'
     | 'booking-certificate-arn'
+    | 'booking-web-acl-arn'
     | 'mailbox-table-name'
     | 'mailbox-bucket-name'
     | 'iot-data-endpoint'

@@ -76,9 +76,10 @@ The API puts each sealed request in the Core mailbox and rings the clinic's door
 whose `/api/health` names what is missing. A paired desktop signs its calls (#154) and
 `BookingInboxService` uses the X25519 key created at pairing.
 
-**CloudFront rate rule.** The Free flat-rate plan includes WAF rate limiting but is not set
-through CloudFormation. After the first deploy, subscribe the distribution to the Free plan and
-add one rate-based rule: path starts with `/api/book`, 10 requests per IP per 5 minutes, block.
+**CloudFront rate rule.** The web ACL with the `/api/book` rule (10 requests per IP per 5
+minutes, block) is created by cloud/core (`edge-stack.ts`) and attached to the distribution by
+this stack. Subscribing the distribution to CloudFront's Free flat-rate plan, which covers the WAF
+charges and does not bill blocked traffic, is a console step: see cloud/core/README.md.
 
 **To confirm on the first deploy** (the Web Function CloudFormation resources are new): the
 `IamAuth` and `HomeRegion` values, the `nodejs24.x` runtime string, the execution role's trust

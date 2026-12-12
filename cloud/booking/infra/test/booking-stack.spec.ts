@@ -69,6 +69,12 @@ describe('BookingStack', () => {
         });
     });
 
+    it('puts the Core booking web ACL (with the /api/book rate rule) in front of the distribution', () => {
+        const dist = Object.values(t.findResources('AWS::CloudFront::Distribution'))[0] as any;
+        const ref = dist.Properties.DistributionConfig.WebACLId.Ref;
+        expect(t.toJSON().Parameters[ref].Default).toBe('/nalamdesk/sandbox/core/booking-web-acl-arn');
+    });
+
     it('signs API origin requests with a Lambda origin access control', () => {
         t.hasResourceProperties('AWS::CloudFront::OriginAccessControl', {
             OriginAccessControlConfig: Match.objectLike({ OriginAccessControlOriginType: 'lambda', SigningBehavior: 'always-amz-auth' })

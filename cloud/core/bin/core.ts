@@ -33,6 +33,8 @@ new CoreStack(app, `NalamdeskCore-${stage}`, {
     bridgeCertificate: edge.bridgeCertificate,
     bookingDomain,
     bookingCertificate: edge.bookingCertificate,
+    bridgeWebAclArn: edge.bridgeWebAclArn,
+    bookingWebAclArn: edge.bookingWebAclArn,
     budgetEmail,
     opsDomainPrefix: app.node.tryGetContext('opsDomainPrefix')
 });
