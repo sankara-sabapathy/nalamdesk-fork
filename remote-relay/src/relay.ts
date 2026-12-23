@@ -5,7 +5,7 @@
 
 import * as net from 'node:net';
 import ssh2 from 'ssh2';
-import type { AuthContext, Connection, ServerChannel } from 'ssh2';
+import type { AuthContext, Connection, ExecInfo, ServerChannel } from 'ssh2';
 import { addressKey, Counter } from './address.js';
 import { MAX_HELLO_BYTES, readClientHello } from './client-hello.js';
 import { clinicLabel, ed25519FromBlob } from './names.js';
@@ -14,6 +14,7 @@ import { type Approval, Bindings } from './registry.js';
 export interface Limits {
     visitorsPerClinic: number;
     visitorsPerAddress: number;
+    connectorsPerAddress: number;
     connections: number;
     unauthenticated: number;
     unauthenticatedPerAddress: number;
@@ -26,11 +27,14 @@ export interface Limits {
     /** Bytes waiting in all connections together; past it the fullest close. */
     bufferedBytes: number;
     keepaliveMs: number;
+    /** How often a connected clinic is checked against the approved list. */
+    approvalCheckMs: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
     visitorsPerClinic: 128,
     visitorsPerAddress: 64,
+    connectorsPerAddress: 32,
     connections: 4096,
     unauthenticated: 64,
     unauthenticatedPerAddress: 8,
@@ -38,7 +42,8 @@ export const DEFAULT_LIMITS: Limits = {
     idleMs: 10 * 60_000,
     stallMs: 60_000,
     bufferedBytes: 128 * 1024 * 1024,
-    keepaliveMs: 30_000
+    keepaliveMs: 30_000,
+    approvalCheckMs: 10_000
 };
 
 export interface RelayOptions {
@@ -55,7 +60,7 @@ export interface RelayOptions {
 export interface Relay {
     listen(port: number, host?: string): Promise<number>;
     close(): Promise<void>;
-    /** Bytes waiting to be passed on, and visitor connections open. */
+    /** Bytes waiting to be passed on, visitor connections and connected clinics. */
     stats(): { bufferedBytes: number; visitors: number; clinics: number };
 }
 
@@ -76,12 +81,16 @@ interface Stream {
     clinic: Clinic;
     moved: number;
     changedAt: number;
+    /** The visitor side is gone; the clinic has not yet confirmed the channel closed. */
     closed: boolean;
+    closedAt: number;
 }
 
 const MAX_AUTH_TRIES = 3;
 /** How long an authenticated connection that may not forward stays, to ask why. */
 const REFUSED_LINGER_MS = 30_000;
+/** `status` is one short command at a time, so a connector needs no more sessions. */
+const MAX_SESSIONS = 2;
 const SWEEP_MS = 250;
 
 const SSH_PREFIX = Buffer.from('SSH-');
@@ -98,7 +107,9 @@ export function createRelay(options: RelayOptions): Relay {
     const streams = new Set<Stream>();
     const pending = new Counter();
     const visitorAddresses = new Counter();
+    const connectorAddresses = new Counter();
     let unauthenticated = 0;
+    let approvalCheckedAt = Date.now();
 
     // Connectors reach ssh2 through this map, which carries what the accepting socket knew.
     const incoming = new WeakMap<net.Socket, { done: () => void }>();
@@ -107,16 +118,17 @@ export function createRelay(options: RelayOptions): Relay {
         hostKeys: [options.hostKey],
         keepaliveInterval: limits.keepaliveMs,
         keepaliveCountMax: 3
-    }, (client, info) => {
+    }, (client) => {
         const socket = (client as unknown as { _sock: net.Socket })._sock;
-        connector(client, socket, incoming.get(socket)?.done ?? (() => undefined), info.ip);
+        connector(client, socket, incoming.get(socket)?.done ?? (() => socket.destroy()));
     });
 
-    function connector(client: Connection, socket: net.Socket, authenticated: () => void, ip: string): void {
+    function connector(client: Connection, socket: net.Socket, authenticated: () => void): void {
         let label = '';
         let installationId = '';
         let move = false;
         let tries = 0;
+        let sessions = 0;
         let clinic: Clinic | null = null;
         let linger: NodeJS.Timeout | null = null;
 
@@ -126,7 +138,8 @@ export function createRelay(options: RelayOptions): Relay {
                 ctx.reject(['publickey']);
                 if (++tries >= MAX_AUTH_TRIES) client.end();
             };
-            // Clients first ask which methods exist.
+            // Clients first ask which methods exist; that is not a try.
+            if (ctx.method === 'none') return ctx.reject(['publickey']);
             if (ctx.method !== 'publickey') return refuse();
             const user = /^([0-9a-f]{32})(\+move)?$/.exec(ctx.username);
             const raw = ed25519FromBlob(ctx.key.data);
@@ -150,6 +163,7 @@ export function createRelay(options: RelayOptions): Relay {
                 const own = forward.bindAddr?.toLowerCase() === label && forward.bindPort === 443;
                 if (name === 'cancel-tcpip-forward' && own) {
                     if (clinic) drop(clinic);
+                    clinic = null;
                     return accept?.();
                 }
                 if (name !== 'tcpip-forward' || !own || refusal() !== null) return reject?.();
@@ -158,7 +172,12 @@ export function createRelay(options: RelayOptions): Relay {
                     drop(previous);
                     previous.client.end();
                 }
-                options.bindings.hold(label, installationId);
+                try {
+                    options.bindings.hold(label, installationId);
+                } catch (error) {
+                    log('bindings-not-saved', { message: (error as Error).message });
+                    return reject?.();
+                }
                 clinic ??= { label, installationId, move, client, socket, streams: new Set(), bytes: 0, since: Date.now() };
                 active.set(label, clinic);
                 if (linger) clearTimeout(linger);
@@ -167,19 +186,21 @@ export function createRelay(options: RelayOptions): Relay {
             });
 
             client.on('session', (acceptSession, rejectSession) => {
+                if (sessions >= MAX_SESSIONS) return rejectSession?.();
                 const session = acceptSession();
-                if (!session) return rejectSession?.();
-                session.on('exec', (accept, reject, info) => {
+                if (!session) return;
+                sessions++;
+                session.on('close', () => sessions--);
+                // Anything but `exec` has no listener, so ssh2 refuses it.
+                session.on('exec', (accept, reject, info: ExecInfo) => {
                     if (info.command !== 'status') return reject?.();
                     const stream = accept();
                     stream.on('error', () => undefined);
+                    stream.resume();
                     stream.write(`${refusal() ?? 'ok'}\n`);
                     stream.exit(0);
                     stream.end();
                 });
-                for (const request of ['shell', 'pty', 'subsystem', 'env', 'x11', 'auth-agent'] as const) {
-                    (session as unknown as NodeJS.EventEmitter).on(request, (_accept: unknown, reject?: () => void) => reject?.());
-                }
             });
         });
 
@@ -195,7 +216,6 @@ export function createRelay(options: RelayOptions): Relay {
             if (!move && !options.bindings.mayHold(label, installationId)) return 'other-installation';
             return null;
         }
-        void ip;
     }
 
     function drop(clinic: Clinic): void {
@@ -253,10 +273,16 @@ export function createRelay(options: RelayOptions): Relay {
                     return;
                 }
                 stop();
+                if (!connectorAddresses.take(address, limits.connectorsPerAddress)) {
+                    socket.destroy();
+                    return;
+                }
+                socket.once('close', () => connectorAddresses.release(address));
                 socket.unshift(data);
                 incoming.set(socket, { done });
+                // ssh2 resumes the socket once it is listening; resuming here
+                // would drop the bytes just put back.
                 ssh.injectSocket(socket);
-                socket.resume();
             } else {
                 stop();
                 socket.destroy();
@@ -272,7 +298,7 @@ export function createRelay(options: RelayOptions): Relay {
             socket.destroy();
             return;
         }
-        const stream: Stream = { socket, channel: null, clinic, moved: 0, changedAt: Date.now(), closed: false };
+        const stream: Stream = { socket, channel: null, clinic, moved: 0, changedAt: Date.now(), closed: false, closedAt: 0 };
         streams.add(stream);
         clinic.streams.add(stream);
         socket.once('close', () => {
@@ -283,36 +309,56 @@ export function createRelay(options: RelayOptions): Relay {
 
         clinic.client.forwardOut(clinic.label, 443, ip, socket.remotePort ?? 0, (error, channel) => {
             clearTimeout(opening);
-            if (error || stream.closed) {
-                channel?.close();
+            if (error) {
                 closeStream(stream);
+                forget(stream);
                 return;
             }
             stream.channel = channel;
             channel.on('error', () => closeStream(stream));
             // The clinic closed: deliver what is still waiting, then end.
-            channel.on('close', () => socket.end());
-            channel.stderr.resume();
+            channel.on('close', () => {
+                socket.end();
+                forget(stream);
+            });
+            if (stream.closed) {
+                discard(channel);
+                return;
+            }
             channel.write(hello);
-            socket.pipe(channel);
+            // Not ending the channel with the socket: ssh2 would put off closing
+            // it until a clinic that has stopped reading took the rest.
+            socket.pipe(channel, { end: false });
             channel.pipe(socket);
             socket.resume();
         });
     }
 
+    function discard(channel: ServerChannel): void {
+        channel.close();
+        // Throw away what was waiting, so that `close` can follow.
+        channel.resume();
+    }
+
+    function forget(stream: Stream): void {
+        streams.delete(stream);
+        stream.clinic.streams.delete(stream);
+    }
+
+    /**
+     * Closes the visitor side. The stream stays counted until the clinic confirms
+     * its channel closed, as the channel may still hold bytes.
+     */
     function closeStream(stream: Stream): void {
         if (stream.closed) return;
         stream.closed = true;
-        streams.delete(stream);
-        stream.clinic.streams.delete(stream);
+        stream.closedAt = Date.now();
         stream.clinic.bytes += stream.socket.bytesRead + stream.socket.bytesWritten;
         const { channel, socket } = stream;
         if (channel) {
             socket.unpipe(channel);
             channel.unpipe(socket);
-            channel.close();
-            // Throw away what was waiting.
-            channel.resume();
+            discard(channel);
         }
         socket.destroy();
     }
@@ -329,7 +375,18 @@ export function createRelay(options: RelayOptions): Relay {
 
     function sweep(): void {
         const now = Date.now();
+        if (now - approvalCheckedAt >= limits.approvalCheckMs) {
+            approvalCheckedAt = now;
+            for (const clinic of [...active.values()]) {
+                if (!options.approval.approved(clinic.label)) disconnect(clinic);
+            }
+        }
         for (const stream of streams) {
+            if (stream.closed) {
+                // A clinic that answers neither opening nor closing a channel is stuck.
+                if (now - stream.closedAt > limits.stallMs) disconnect(stream.clinic);
+                continue;
+            }
             const moved = stream.socket.bytesRead + stream.socket.bytesWritten - stream.socket.writableLength;
             if (moved !== stream.moved) {
                 stream.moved = moved;
@@ -341,19 +398,25 @@ export function createRelay(options: RelayOptions): Relay {
         let total = bufferedBytes();
         if (total <= limits.bufferedBytes) return;
         // A connector that stops reading keeps every byte sent to it.
-        for (const clinic of active.values()) {
+        for (const clinic of [...active.values()]) {
             if (clinic.socket.writableLength > limits.bufferedBytes / 2) {
                 total -= clinic.socket.writableLength;
-                clinic.socket.destroy();
+                disconnect(clinic);
             }
         }
-        const fullest = [...streams].sort((a, b) => waitingIn(b) - waitingIn(a));
+        const fullest = [...streams].filter((stream) => !stream.closed).sort((a, b) => waitingIn(b) - waitingIn(a));
         for (const stream of fullest) {
             if (total <= limits.bufferedBytes) break;
             total -= waitingIn(stream);
             log('buffer-limit', { label: stream.clinic.label });
             closeStream(stream);
         }
+    }
+
+    /** Ends a clinic's connection at once, with everything waiting in it. */
+    function disconnect(clinic: Clinic): void {
+        drop(clinic);
+        clinic.socket.destroy();
     }
 
     const server = net.createServer(accept);
