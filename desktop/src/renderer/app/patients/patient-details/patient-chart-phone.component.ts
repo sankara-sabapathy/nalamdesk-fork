@@ -50,7 +50,7 @@ export type ChartTab = 'summary' | 'visits' | 'medicines' | 'labs' | 'bookings' 
       </button>
 
       <div role="tablist" class="flex gap-5 overflow-x-auto border-b border-gray-200 px-4">
-        <button *ngFor="let item of tabs" type="button" role="tab" (click)="show(item.id)" [attr.aria-selected]="current === item.id"
+        <button *ngFor="let item of tabs; trackBy: trackKey" type="button" role="tab" (click)="show(item.id)" [attr.aria-selected]="current === item.id"
                 [attr.data-testid]="'phone-tab-' + item.id"
                 class="h-11 flex-none border-b-2 text-[15px]"
                 [ngClass]="current === item.id ? 'border-gray-900 font-semibold text-gray-900' : 'border-transparent font-medium text-gray-600'">{{ item.label | t }}</button>
@@ -159,7 +159,7 @@ export type ChartTab = 'summary' | 'visits' | 'medicines' | 'labs' | 'bookings' 
 
     <!-- Bookings -->
     <ng-container *ngIf="current === 'bookings'">
-      <ng-container *ngFor="let group of bookingGroups">
+      <ng-container *ngFor="let group of bookingGroups; trackBy: trackKey">
         <h2 class="px-4 pb-2 pt-5 font-display text-base font-bold">{{ group.label | t }}</h2>
         <ul class="border-t border-gray-200 bg-white">
           <li *ngFor="let a of group.rows" class="border-b border-gray-200 px-4 py-2.5">
@@ -257,6 +257,11 @@ export class PatientChartPhoneComponent {
 
   get currentMedicines(): any[] {
     return this.chart.safetyContext?.active_medications || [];
+  }
+
+  /** These lists are rebuilt on every pass: without this a tap could land on a button being replaced. */
+  trackKey(_: number, item: { id?: string; label: string }): string {
+    return item.id ?? item.label;
   }
 
   dose(medicine: any): string {

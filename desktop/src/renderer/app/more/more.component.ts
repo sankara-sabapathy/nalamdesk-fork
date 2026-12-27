@@ -39,7 +39,7 @@ interface MoreLink {
       </header>
 
       <ul class="border-t border-gray-200 bg-white" data-testid="more-pages">
-        <li *ngFor="let link of links">
+        <li *ngFor="let link of links; trackBy: trackPath">
           <a [routerLink]="link.path" class="flex min-h-[54px] items-center gap-3.5 border-b border-gray-200 px-4 text-base font-medium text-gray-900 active:bg-gray-100">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="flex-none text-gray-600"><path [attr.d]="link.icon"/></svg>
             <span class="flex-1">{{ link.label | t }}</span>
@@ -97,6 +97,11 @@ export class MoreComponent implements OnInit {
         { path: '/settings', label: 'Settings', icon: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4.5v5M8 14.5v5' }
       ] : [])
     ];
+  }
+
+  /** The list is rebuilt on every pass: without this a tap could land on a link being replaced. */
+  trackPath(_: number, link: MoreLink): string {
+    return link.path;
   }
 
   ngOnInit(): void {
