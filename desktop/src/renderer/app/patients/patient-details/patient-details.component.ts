@@ -237,7 +237,8 @@ import { isPhone } from '../../shared/phone';
             </div>
         </div>
 
-        <!-- RIGHT COL: Tabbed Clinical Chart; a phone uses it for lab results and outside records -->
+        <!-- RIGHT COL: Tabbed Clinical Chart -->
+        <!-- A phone uses this column for lab results and outside records only. -->
         <div class="col-span-12 md:col-span-8 min-w-0" [ngClass]="phone() ? 'px-4 pt-3 pb-6' : ''"
              *ngIf="!phone() || activeTab === 'labs' || activeTab === 'external'">
 <div class="bg-white rounded-lg shadow-sm border border-gray-200 flex flex-col" [ngClass]="phone() ? '' : 'h-[calc(100vh-15rem)] min-h-[360px]'">
