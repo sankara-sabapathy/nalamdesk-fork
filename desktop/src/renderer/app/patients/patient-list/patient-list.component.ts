@@ -594,11 +594,6 @@ export class PatientListComponent implements OnInit {
         const id = Number(params['editId']);
         setTimeout(() => void this.editById(id), 500);
       }
-      // The phone chart's Archive comes here, where the reason is asked.
-      if (params['archiveId']) {
-        const id = Number(params['archiveId']);
-        setTimeout(() => void this.archiveById(id), 500);
-      }
     });
   }
 
@@ -626,15 +621,6 @@ export class PatientListComponent implements OnInit {
   }
 
   /** The patient asked for may be older than the page on screen. */
-  private async archiveById(id: number) {
-    try {
-      const patient = await this.dataService.invoke<any>('getPatientById', id);
-      if (patient) this.ngZone.run(() => this.askArchive(patient));
-    } catch (e) {
-      console.error('Failed to open the patient', e);
-    }
-  }
-
   private async editById(id: number) {
     try {
       const patient = this.patients.find(pt => pt.id === id)
