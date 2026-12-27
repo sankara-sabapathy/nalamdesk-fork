@@ -16,6 +16,8 @@ import { CloudOfferService } from '../services/cloud-offer.service';
 import { localDateISO } from '../../../shared/local-date';
 import { QueueBoardComponent } from './queue-board.component';
 import { TranslatePipe } from '../i18n/t.pipe';
+import { HomePhoneComponent } from './home-phone.component';
+import { isPhone } from '../shared/phone';
 import { I18nService } from '../i18n/i18n.service';
 import { canCheckIn } from '../shared/services/appointment-rules';
 import { queuedMessage } from '../shared/services/queue-messages';
@@ -32,23 +34,13 @@ export function greetingForLocalHour(hour: number): string {
   // ... (template omitted, same as before) 
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, QueueBoardComponent, TranslatePipe],
+  imports: [CommonModule, QueueBoardComponent, TranslatePipe, HomePhoneComponent],
   template: `
-    <div class="h-full w-full overflow-y-auto p-4 md:p-8">
-    <div class="w-full max-w-[1600px] mx-auto">
-        <!-- Welcome Section -->
-        <div class="flex justify-between items-center mb-8 mt-2">
-            <div>
-                <h1 class="text-3xl font-display font-bold text-base-content">
-                    {{ 'Good {time}, {name}' | t:{ time: (getTimeOfDay() | t), name: '' } }}<span class="text-primary">{{ currentUser?.name || doctorName || 'Doctor' }}</span>
-                </h1>
-                <p class="text-base-content/60 mt-1">{{ "Here's what's happening at {clinic} today." | t:{ clinic: clinicName || ('your clinic' | t) } }}</p>
-            </div>
-        </div>
-
+    <!-- Notices both layouts show. -->
+    <ng-template #notices>
         <!-- Google Drive backup stopped with the update: its admins hear about it here, not only in Settings. -->
         <div *ngIf="driveRetiredNotice" data-testid="dashboard-drive-retired" role="alert"
-             class="mb-8 rounded-2xl border border-amber-300 bg-amber-50 p-5 flex flex-col md:flex-row md:items-center gap-4">
+             class="mb-8 max-md:mx-4 max-md:mt-3 max-md:mb-0 rounded-2xl border border-amber-300 bg-amber-50 p-5 flex flex-col md:flex-row md:items-center gap-4">
           <div class="flex-1">
             <h2 class="text-lg font-bold text-amber-900">Google Drive backup has stopped</h2>
             <p class="text-sm text-amber-900 mt-1">
@@ -66,7 +58,7 @@ export function greetingForLocalHour(hour: number): string {
         </div>
 
         <!-- First-run onboarding banner -->
-        <div *ngIf="showWelcomeBanner" class="mb-8 rounded-2xl border border-blue-200 bg-blue-50/70 p-5 flex flex-col md:flex-row md:items-center gap-4">
+        <div *ngIf="showWelcomeBanner" class="mb-8 max-md:mx-4 max-md:mt-3 max-md:mb-0 rounded-2xl border border-blue-200 bg-blue-50/70 p-5 flex flex-col md:flex-row md:items-center gap-4">
           <div class="flex-1">
             <h2 class="text-lg font-bold text-gray-800" *ngIf="!demoSeeded">{{ 'Welcome to NalamDesk' | t }}</h2>
             <h2 class="text-lg font-bold text-gray-800" *ngIf="demoSeeded">You are exploring demo data</h2>
@@ -94,6 +86,29 @@ export function greetingForLocalHour(hour: number): string {
             </button>
           </div>
         </div>
+    </ng-template>
+
+    <div class="h-full w-full overflow-y-auto" *ngIf="phone()">
+      <app-home-phone [name]="currentUser?.name || doctorName || 'Doctor'" [timeOfDay]="getTimeOfDay()"
+        [requests]="cloudOffer?.booking() ? requests.length : 0" [collected]="dailyClose ? dailyClose.collected : null"
+        (changed)="refreshToday()">
+        <ng-container *ngTemplateOutlet="notices"></ng-container>
+      </app-home-phone>
+    </div>
+
+    <div class="h-full w-full overflow-y-auto p-4 md:p-8" *ngIf="!phone()">
+    <div class="w-full max-w-[1600px] mx-auto">
+        <!-- Welcome Section -->
+        <div class="flex justify-between items-center mb-8 mt-2">
+            <div>
+                <h1 class="text-3xl font-display font-bold text-base-content">
+                    {{ 'Good {time}, {name}' | t:{ time: (getTimeOfDay() | t), name: '' } }}<span class="text-primary">{{ currentUser?.name || doctorName || 'Doctor' }}</span>
+                </h1>
+                <p class="text-base-content/60 mt-1">{{ "Here's what's happening at {clinic} today." | t:{ clinic: clinicName || ('your clinic' | t) } }}</p>
+            </div>
+        </div>
+
+        <ng-container *ngTemplateOutlet="notices"></ng-container>
 
         <!-- Live queue: today's token with the doctor, who is next, every token issued -->
         <app-queue-board></app-queue-board>
@@ -381,6 +396,8 @@ export class DashboardComponent implements OnInit, OnDestroy {
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.serverEvents?.unsubscribe();
   }
+
+  readonly phone = isPhone;
 
   getTimeOfDay(): string {
     return greetingForLocalHour(this.currentTime.getHours());
