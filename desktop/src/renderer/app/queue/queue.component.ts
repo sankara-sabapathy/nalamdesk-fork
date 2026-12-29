@@ -32,6 +32,7 @@ import { DialogDirective } from '../shared/directives/dialog.directive';
     <div class="h-full bg-gray-100 font-sans flex flex-col overflow-y-auto" [ngClass]="phone() ? 'p-0' : 'p-4 md:p-8'">
       <app-queue-phone *ngIf="phone()"
         [rows]="visibleQueue()" [total]="queue().length" [action]="primaryAction()" [canRemove]="canRemoveFromQueue()"
+        [loaded]="loaded()"
         [shareTokens]="shareTokens" [acceptingTokenId]="acceptingTokenId" [(searchTerm)]="searchTerm"
         (consult)="startConsult($event)" (vitals)="openVitals($event)" (triage)="openTriageModal($event)"
         (remove)="remove($event.id)" (chart)="openChart($event)" (accept)="acceptShareToken($event)"
@@ -82,10 +83,11 @@ import { DialogDirective } from '../shared/directives/dialog.directive';
         <div class="h-[calc(100vh-15rem)] min-h-[320px]"
              [ngClass]="mobileView === 'grid' ? 'block' : 'hidden md:block'">
           <app-shared-table [rowData]="visibleQueue()" [columnDefs]="queueColumnDefs" [pagination]="false" [pageSize]="50"
+            [loading]="!loaded()"
             [emptyTitle]="queue().length ? 'No one matches this search' : 'No one is waiting'"
             [emptyHint]="queue().length ? '' : 'Register a patient or add one from Patients to start the queue.'">
             <div toolbar-left class="flex items-center gap-2">
-              <span class="text-xs text-gray-500">{{ visibleQueue().length }} of {{ queue().length }} in queue</span>
+              <span *ngIf="loaded()" class="text-xs text-gray-500">{{ visibleQueue().length }} of {{ queue().length }} in queue</span>
             </div>
           </app-shared-table>
         </div>
@@ -179,6 +181,7 @@ import { DialogDirective } from '../shared/directives/dialog.directive';
 })
 export class QueueComponent implements OnInit, OnDestroy {
   queue = signal<any[]>([]);
+  loaded = signal(false);
   refreshIntervalId: any;
   private readonly startRequestIds = new Map<number, string>();
 
@@ -537,6 +540,8 @@ export class QueueComponent implements OnInit, OnDestroy {
       this.keepRowMenu(data);
     } catch (e) {
       console.error('Failed to load queue', e);
+    } finally {
+      this.loaded.set(true);
     }
   }
 

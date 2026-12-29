@@ -235,3 +235,31 @@ test('a page left open over an update starts again on the screen that was asked 
     await expect(page.getByText('Root user', { exact: true }).first()).toBeAttached();
     await page.context().close();
 });
+
+test('never says there are no patients while the records are still opening', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const page = await machine(browser, 'opening');
+    await setUpAndEnter(page, invitation(), 'doctor', ADMIN);
+    expect(await page.evaluate(async () => {
+        const { token } = JSON.parse(sessionStorage.getItem('nalamdesk_session')!);
+        const response = await (window as any).nalamdeskSealed.transport.request({
+            method: 'POST', path: '/api/ipc/savePatient', headers: { authorization: `Bearer ${token}` },
+            body: JSON.stringify([{ name: 'Zubeida Testcase', age: 30, gender: 'Female', mobile: '9111100000' }])
+        });
+        return response.status;
+    })).toBe(200);
+    // Notes what the count says in every frame, from the first one on.
+    await page.addInitScript(() => {
+        const seen: string[] = (window as any).countsSeen = [];
+        const look = () => {
+            const text = document.querySelector('[data-testid="total-patients"]')?.textContent?.trim();
+            if (text !== undefined && seen.at(-1) !== text) seen.push(text);
+            requestAnimationFrame(look);
+        };
+        look();
+    });
+    await page.goto(`${origin}/screens/index.html#/dashboard`);
+    await page.reload();
+    await expect(page.getByTestId('total-patients')).toHaveText('1');
+    expect(await page.evaluate(() => (window as any).countsSeen)).not.toContain('0');
+});
