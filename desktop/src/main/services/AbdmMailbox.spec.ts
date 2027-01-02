@@ -202,6 +202,16 @@ describeUnits('live HIU consent through the relay on a real database (#164)', ()
         await deliver('/api/v3/hiu/health-information/on-request', { hiRequest: { transactionId: 'txn-1', sessionStatus: 'REQUESTED' }, response: { requestId: request.requestId } });
         expect(service.findHiuArtefact('transaction_id', 'txn-1')).toMatchObject({ id: 'art-1', transfer_status: 'acknowledged' });
 
+        // A failed request says why on the consent, and the next one that goes through clears it.
+        const fetchError = () => service.getConsents().find((c: any) => c.id === consent.id).fetch_error;
+        expect(fetchError()).toBe('');
+        service.updateHiuArtefact('art-1', { transfer_status: 'failed', error: 'HIP did not have the consent' });
+        expect(fetchError()).toBe('HIP did not have the consent');
+        service.updateHiuArtefact('art-1', { error: null });
+        expect(fetchError()).toBe('The records could not be received.');
+        service.updateHiuArtefact('art-1', { transfer_status: 'acknowledged' });
+        expect(fetchError()).toBe('');
+
         const envelope = new FideliusService().encryptBundle({ resourceType: 'Bundle', id: 'outside' }, request.body.hiRequest.keyMaterial);
         await deliver(null, { transactionId: 'txn-1', pageNumber: 1, pageCount: 1, keyMaterial: envelope.keyMaterial, entries: [{ content: envelope.encryptedData, careContextReference: 'cc-1' }] });
 

@@ -460,6 +460,7 @@ const ARRIVALS_EVERY_MS = 10_000;
                                 <div class="font-mono font-semibold text-gray-800 truncate">{{ c.abha_address }}</div>
                                 <div class="text-gray-500 truncate">{{ consentTypesText(c) }}{{ c.date_from ? ' • ' + c.date_from + ' → ' + (c.date_to || 'now') : '' }}</div>
                                 <div *ngIf="c.status === 'failed' && c.error" class="text-red-600 truncate">{{ c.error }}</div>
+                                <div *ngIf="c.status === 'granted' && c.fetch_error" class="text-red-600 break-words">Fetch failed: {{ c.fetch_error }}</div>
                             </div>
                             <div class="flex items-center gap-2 shrink-0">
                                 <span class="px-2 py-0.5 rounded uppercase text-[10px] max-md:text-xs font-bold" [ngClass]="consentChipClass(c.status)">{{ c.status }}</span>
