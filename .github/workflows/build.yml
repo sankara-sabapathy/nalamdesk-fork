@@ -22,9 +22,11 @@ jobs:
     outputs:
       new_tag: ${{ steps.bump.outputs.new_tag }}
     steps:
+      # A release is made from master. A test build is made from the branch it
+      # was started on, so that it can be tried before the release.
       - uses: actions/checkout@v4
         with:
-          ref: master
+          ref: ${{ inputs.test_build && github.sha || 'master' }}
           fetch-depth: 0
 
       - name: Setup Node.js

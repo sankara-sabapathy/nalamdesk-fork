@@ -90,6 +90,10 @@ describe('the release address check', () => {
         for (const file of ['build.yml', 'server-package.yml']) expect(workflowFile(file)).toContain('NALAMDESK_BOOKING_API_URL');
     });
 
+    it('releases master, and test-builds the branch it was started on', () => {
+        expect(workflowFile('build.yml')).toContain("ref: ${{ inputs.test_build && github.sha || 'master' }}");
+    });
+
     const workflowFile = (name: string) => fs.readFileSync(path.join(root, '.github', 'workflows', name), 'utf8');
 
     it('is what every released build stamps with', () => {
