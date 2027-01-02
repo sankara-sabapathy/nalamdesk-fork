@@ -1889,7 +1889,17 @@ export class DatabaseService {
                 WHERE patient_id = ? AND facility_id = ? ORDER BY id DESC`).all(Number(patientId), this.facilityId())
             : this.db.prepare(`SELECT * FROM abdm_consents WHERE facility_id = ? ORDER BY id DESC`)
                 .all(this.facilityId())) as any[];
-        return rows.map((row) => ({ ...row, granted_hi_types: this.grantedHiTypes(Number(row.id)) }));
+        return rows.map((row) => ({
+            ...row,
+            granted_hi_types: this.grantedHiTypes(Number(row.id)),
+            fetch_error: this.fetchError(Number(row.id))
+        }));
+    }
+
+    /** Why the last request for records failed at any facility; empty when none did. */
+    private fetchError(consentId: number): string {
+        const failed = this.getHiuArtefacts(consentId).find((artefact) => artefact.transfer_status === 'failed');
+        return failed ? String(failed.error || 'The records could not be received.') : '';
     }
 
     /** What the patient's grant covers, across its artefacts; empty until their details arrive. */
